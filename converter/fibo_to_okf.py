@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""FIBO -> OKF compiler (fibo-okf-compiler).
+
+Reads one FIBO FND module (RDF/XML) from a pinned FIBO release and emits an
+OKF v0.3 bundle: one ``.md`` concept file per class defined in the module,
+plus a bundle-root ``index.md`` and a ``log.md`` entry.
+
+Design: ``docs/CONVERSION-DESIGN.md`` in the fibo-okf-converter repo.
+Rules implemented here:
+
+* OWL stays the source of truth; OKF is compiled from it, never hand-edited
+  to fix meaning. Re-run per FIBO release.
+* One concept file per FIBO class, ``type: Ontology Class``, ``resource:``
+  the canonical IRI, the class definition as body prose.
+* Typed relations go in ``x-fibo-*`` extension keys (``x-fibo-subclass-of``,
+  ``x-fibo-restrictions``, ``x-fibo-imports``); body links carry the
+  human-readable graph.
+* Only classes defined in the module's own namespace are emitted as
+  concepts. ``owl:Class`` blocks in the module files that only add
+  restrictions to classes defined elsewhere (e.g. OMG Commons) are NOT
+  emitted -- they have no label or definition here -- and are recorded in
+  the bundle log instead.
+* ``owl:imports`` are recorded as ``x-fibo-imports`` and NOT resolved: the
+  compiler follows imports within the module only and never walks the
+  whole FIBO tree.
+* Trust: ``generated`` records this compiler; ``verified`` records a
+  ``process:owl-consistency-check`` entry only when the parse actually
+  succeeded. What that check covers (no OWL reasoner is run): the RDF/XML
+  parses, every emitted class has a label and a definition, every
+  restriction has an ``owl:onProperty``, and every subclass IRI is
+  absolute. No ``human:`` verification is recorded -- no steward has
+  confirmed this output.
+
+Requires ``rdflib`` (``pip install rdflib``). If rdflib is unavailable the
+script fails with a clear message instead of producing output; a stdlib
+``xml.etree`` fallback for the RDF/XML subset was not needed (rdflib
+installed cleanly) and is not implemented.
+
+Usage:
+    python3 fibo_to_okf.py --fibo-dir <fibo-checkout-at-pinned-release> \\
+        --module Organizations --out <bundle-dir> --release 2026Q3 \\
+        --release-commit 2d73435a4... --stale-after 2026-12-31 \\
+        --compiler-version 0.1.0
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+try:
+    from rdflib import Graph, Literal, URIRef
+    from rdflib.namespace import OWL, RDF, RDFS, SKOS
+except ImportError:  # pragma: no cover - rdflib is a hard requirement
+    sys.exit(
+        "fibo_to_okf.py: rdflib is required but not installed "
+        "(pip install rdflib). Refusing to emit output from an "
+        "unparsed source. No stdlib fallback is implemented."
+    )
+
+COMPILER_NAME = "fibo-okf-compiler"
+EXPLANATORY_NOTE = URIRef(
+    "https://www.omg.org/spec/Commons/AnnotationVocabulary/explanatoryNote"
+)
+# FIBO module files live under <fibo-dir>/FND/<Module>/*.rdf
+FND_DIR = "FND"
+
+# A date is the next quarter-end after the pinned 2026Q3 release; the
+# caller passes --stale-after explicitly. Default below is only a fallback.
+DEFAULT_STALE_AFTER = "2026-12-31"
+
+
+def local_name(iri: str) -> str:
+    """Last path segment of an IRI, e.g. .../FormalOrganizations/Employee -> Employee."""
+    return iri.rstrip("/").rsplit("/", 1)[-1]
+
+
+def slug(local: str) -> str:
+    """Stable lowercase file stem: Employee -> employee."""
+    stem = re.sub(r"(?<!^)(?=[A-Z])", "-", local).lower()
+    return re.sub(r"[^a-z0-9-]+", "-", stem).strip("-")
+
+
+def first_sentence(text: str) -> str:
+    """First sentence of a definition, for the one-sentence description."""
+    text = " ".join(text.split())
+    match = re.match(r"^(.*?[.!?])(\s|$)", text)
+    return (match.group(1) if match else text).strip()
+
+
+def yaml_quote(value: str) -> str:
+    """Double-quoted YAML scalar, escaping backslash and double quote."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def yaml_str_list(items: list[str], indent: int = 2) -> list[str]:
+    pad = " " * indent
+    return [pad + "- " + yaml_quote(item) for item in items]
+
+
+def yaml_key_list(key: str, items: list[str]) -> list[str]:
+    """Render a YAML key with a list value; empty lists stay inline."""
+    if not items:
+        return [f"{key}: []"]
+    return [f"{key}:"] + yaml_str_list(items)
+
+
+def render_restriction(graph: Graph, restriction) -> str | None:
+    """Render an owl:Restriction blank node as e.g. 'isEmployedIn some Employment'.
+
+    Handles someValuesFrom / allValuesFrom / onClass + qualified cardinality
+    / min/maxQualifiedCardinality / onDataRange. Returns None when the node
+    has no owl:onProperty (malformed restriction).
+    """
+    props = list(graph.objects(restriction, OWL.onProperty))
+    if not props:
+        return None
+    prop = local_name(str(props[0]))
+    for pred, word in (
+        (OWL.someValuesFrom, "some"),
+        (OWL.allValuesFrom, "only"),
+    ):
+        fillers = list(graph.objects(restriction, pred))
+        if fillers:
+            return f"{prop} {word} {local_name(str(fillers[0]))}"
+    on_class = list(graph.objects(restriction, OWL.onClass))
+    target = local_name(str(on_class[0])) if on_class else None
+    for pred, word in (
+        (OWL.qualifiedCardinality, "exactly"),
+        (OWL.minQualifiedCardinality, "min"),
+        (OWL.maxQualifiedCardinality, "max"),
+    ):
+        cards = list(graph.objects(restriction, pred))
+        if cards:
+            noun = f" {target}" if target else ""
+            return f"{prop} {word} {cards[0]}{noun}"
+    data_ranges = list(graph.objects(restriction, OWL.onDataRange))
+    if data_ranges:
+        return f"{prop} some {local_name(str(data_ranges[0]))}"
+    if target:
+        return f"{prop} {target}"
+    return prop
+
+
+def parse_module(module_dir: Path) -> tuple[Graph, list[Path]]:
+    """Parse every .rdf file in the module dir into one graph."""
+    rdf_files = sorted(module_dir.glob("*.rdf"))
+    if not rdf_files:
+        sys.exit(f"fibo_to_okf.py: no .rdf files in {module_dir}")
+    graph = Graph()
+    for path in rdf_files:
+        graph.parse(path, format="xml")
+    return graph, rdf_files
+
+
+def module_namespace(graph: Graph) -> str:
+    """The module's own namespace: the owl:Ontology subject IRI + '/'."""
+    ontologies = list(graph.subjects(RDF.type, OWL.Ontology))
+    if not ontologies:
+        sys.exit("fibo_to_okf.py: no owl:Ontology subject found in module files")
+    return str(ontologies[0]).rstrip("/") + "/"
+
+
+def pick_literal(graph: Graph, subject, predicate) -> str | None:
+    """Prefer an English literal, else any literal, for label/definition."""
+    literals = [o for o in graph.objects(subject, predicate) if isinstance(o, Literal)]
+    if not literals:
+        return None
+    for lit in literals:
+        if lit.language == "en":
+            return str(lit)
+    return str(literals[0])
+
+
+def concept_filename(local: str) -> str:
+    return slug(local) + ".md"
+
+
+def render_concept(
+    *,
+    iri: str,
+    label: str,
+    definition: str,
+    scope_note: str | None,
+    explanatory_note: str | None,
+    parents: list[str],
+    restrictions: list[str],
+    imports: list[str],
+    in_bundle: dict[str, str],
+    release: str,
+    release_commit: str | None,
+    stale_after: str,
+    generated_at: str,
+    compiler_version: str,
+    module_iri: str,
+) -> str:
+    """Render one OKF concept file (frontmatter + body)."""
+    lines: list[str] = ["---"]
+    lines.append('type: "Ontology Class"')
+    lines.append(f"title: {yaml_quote(label)}")
+    lines.append(f"description: {yaml_quote(first_sentence(definition))}")
+    lines.append(f"resource: {yaml_quote(iri)}")
+    lines.append("tags:")
+    lines.extend(yaml_str_list(["fibo", "fnd", "organizations"]))
+    lines.append("sources:")
+    lines.append(f"  - id: {yaml_quote('fibo-' + release.lower())}")
+    lines.append(f"    resource: {yaml_quote(module_iri)}")
+    lines.append(
+        "    title: " + yaml_quote(f"FIBO FND Organizations — FormalOrganizations ({release})")
+    )
+    lines.append(f"generated:")
+    lines.append(f"  by: {yaml_quote(f'{COMPILER_NAME}/{compiler_version}')}")
+    lines.append(f"  at: {yaml_quote(generated_at)}")
+    lines.append("verified:")
+    lines.append("  - by: process:owl-consistency-check")
+    lines.append(f"    at: {yaml_quote(generated_at)}")
+    lines.append("status: stable")
+    lines.append(f"stale_after: {yaml_quote(stale_after)}")
+    lines.append('okf_version: "0.3"')
+    lines.append(f"fibo_release: {yaml_quote(release)}")
+    if release_commit:
+        lines.append(f"x-fibo-release-commit: {yaml_quote(release_commit)}")
+    lines.append("x-fibo-mapping-state: exact")
+    lines.extend(yaml_key_list("x-fibo-subclass-of", parents))
+    lines.extend(yaml_key_list("x-fibo-restrictions", restrictions))
+    lines.extend(yaml_key_list("x-fibo-imports", imports))
+    lines.append("---")
+    lines.append("")
+    lines.append(definition.strip())
+    if scope_note:
+        lines.append("")
+        lines.append(scope_note.strip())
+    if explanatory_note:
+        lines.append("")
+        lines.append(explanatory_note.strip())
+    lines.append("")
+    lines.append("## FIBO relations")
+    lines.append("")
+    if parents:
+        lines.append("Subclass of:")
+        lines.append("")
+        for parent in parents:
+            parent_local = local_name(parent)
+            if parent in in_bundle:
+                lines.append(f"- [{parent_local}]({in_bundle[parent]})")
+            else:
+                lines.append(f"- [{parent}]({parent})")
+        lines.append("")
+    if restrictions:
+        lines.append("Restrictions:")
+        lines.append("")
+        for restriction in restrictions:
+            lines.append(f"- {restriction}")
+        lines.append("")
+    # In-bundle classes named as restriction fillers get relative links,
+    # so the bundle graph connects the employment cluster.
+    related = sorted(
+        target_iri
+        for target_iri, filename in in_bundle.items()
+        if target_iri != iri
+        and any(
+            re.search(rf"\b{re.escape(local_name(target_iri))}\b", r)
+            for r in restrictions
+        )
+    )
+    if related:
+        lines.append("Related concepts in this bundle:")
+        lines.append("")
+        for target_iri in related:
+            lines.append(f"- [{local_name(target_iri)}]({in_bundle[target_iri]})")
+        lines.append("")
+    lines.append(
+        "Typed relations are also carried in the frontmatter "
+        "(`x-fibo-subclass-of`, `x-fibo-restrictions`); the links above "
+        "are the human-readable graph."
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Compile one FIBO module to an OKF bundle.")
+    parser.add_argument("--fibo-dir", required=True, help="FIBO checkout at the pinned release")
+    parser.add_argument("--module", required=True, help="FND module directory name, e.g. Organizations")
+    parser.add_argument("--out", required=True, help="output bundle directory")
+    parser.add_argument("--release", required=True, help="pinned FIBO release, e.g. 2026Q3")
+    parser.add_argument("--release-commit", default=None, help="pinned release commit hash")
+    parser.add_argument("--stale-after", default=DEFAULT_STALE_AFTER,
+                        help="stale_after date, default %(default)s (next quarter-end)")
+    parser.add_argument("--compiler-version", default="0.1.0", help="compiler version")
+    parser.add_argument("--generated-at", default=None,
+                        help="RFC 3339 timestamp for generated.at/verified[].at (default: now, UTC)")
+    args = parser.parse_args(argv)
+
+    fibo_dir = Path(args.fibo_dir)
+    module_dir = fibo_dir / FND_DIR / args.module
+    if not module_dir.is_dir():
+        print(f"fibo_to_okf.py: module directory not found: {module_dir}", file=sys.stderr)
+        return 2
+
+    generated_at = args.generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    run_date = generated_at[:10]
+
+    graph, rdf_files = parse_module(module_dir)
+    namespace = module_namespace(graph)
+    module_iri = namespace.rstrip("/")
+
+    imports = sorted({str(o) for o in graph.objects(None, OWL.imports)})
+
+    # --- OWL consistency check (what `verified: process:owl-consistency-check` covers) ---
+    # No OWL reasoner is run. The check is: RDF/XML parses; every emitted
+    # class has a label and a definition; every restriction has onProperty;
+    # every subclass IRI is absolute.
+    all_classes = sorted({str(s) for s in graph.subjects(RDF.type, OWL.Class)})
+    own_classes = [c for c in all_classes if c.startswith(namespace)]
+    external_classes = [c for c in all_classes if not c.startswith(namespace)]
+    problems: list[str] = []
+    classes: dict[str, dict] = {}
+    for iri in own_classes:
+        subject = URIRef(iri)
+        label = pick_literal(graph, subject, RDFS.label)
+        definition = pick_literal(graph, subject, SKOS.definition) or pick_literal(
+            graph, subject, RDFS.comment
+        )
+        if not label:
+            problems.append(f"{iri}: no rdfs:label")
+        if not definition:
+            problems.append(f"{iri}: no skos:definition or rdfs:comment")
+        parents: list[str] = []
+        restrictions: list[str] = []
+        for parent in graph.objects(subject, RDFS.subClassOf):
+            if isinstance(parent, URIRef):
+                parents.append(str(parent))
+                if not str(parent).startswith(("http://", "https://")):
+                    problems.append(f"{iri}: non-absolute subclass IRI {parent}")
+            else:  # blank node: an owl:Restriction (or other anonymous class)
+                rendered = render_restriction(graph, parent)
+                if rendered is None:
+                    problems.append(f"{iri}: restriction without owl:onProperty")
+                else:
+                    restrictions.append(rendered)
+        classes[iri] = {
+            "label": label or local_name(iri),
+            "definition": definition or "",
+            "scope_note": pick_literal(graph, subject, SKOS.scopeNote),
+            "explanatory_note": pick_literal(graph, subject, EXPLANATORY_NOTE),
+            "parents": sorted(set(parents)),
+            "restrictions": sorted(set(restrictions)),
+        }
+    if problems:
+        print("fibo_to_okf.py: OWL consistency check FAILED:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 1
+
+    in_bundle = {iri: concept_filename(local_name(iri)) for iri in own_classes}
+
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    for iri in own_classes:
+        data = classes[iri]
+        text = render_concept(
+            iri=iri,
+            label=data["label"],
+            definition=data["definition"],
+            scope_note=data["scope_note"],
+            explanatory_note=data["explanatory_note"],
+            parents=data["parents"],
+            restrictions=data["restrictions"],
+            imports=imports,
+            in_bundle=in_bundle,
+            release=args.release,
+            release_commit=args.release_commit,
+            stale_after=args.stale_after,
+            generated_at=generated_at,
+            compiler_version=args.compiler_version,
+            module_iri=module_iri,
+        )
+        (out_dir / in_bundle[iri]).write_text(text, encoding="utf-8")
+
+    # Bundle-root index.md (frontmatter allowed here, section 8.1).
+    index_lines = [
+        "---",
+        'okf_version: "0.3"',
+        'title: "FIBO FND Organizations (FormalOrganizations)"',
+        'description: "FIBO Foundations Organizations module (FormalOrganizations ontology) compiled from OWL to OKF: classes, subclass relations and restrictions for employment by formal organizations."',
+        'license: "MIT"',
+        f"fibo_release: {yaml_quote(args.release)}",
+    ]
+    if args.release_commit:
+        index_lines.append(f"x-fibo-release-commit: {yaml_quote(args.release_commit)}")
+    index_lines += [
+        f"x-fibo-release-tag: {yaml_quote('master_' + args.release)}",
+        f"x-fibo-module: {yaml_quote('FND/Organizations/FormalOrganizations')}",
+        f"x-fibo-source-files: {yaml_quote(', '.join(p.name for p in rdf_files))}",
+        f"stale_after: {yaml_quote(args.stale_after)}",
+        "---",
+        "",
+        "# FIBO FND Organizations — FormalOrganizations",
+        "",
+        "An OKF v0.3 bundle compiled from the Financial Industry Business "
+        "Ontology (FIBO), Foundations (FND) / Organizations module, "
+        "FormalOrganizations ontology.",
+        "",
+        f"- Pinned FIBO release: **{args.release}** "
+        f"(tag `master_{args.release}`"
+        + (f", commit `{args.release_commit}`" if args.release_commit else "")
+        + ").",
+        "- `stale_after` is the next quarterly FIBO release "
+        f"({args.stale_after}, quarter-end 2026Q4) — assumption: FIBO "
+        "publishes Production releases at quarter-end, so the next release "
+        "after 2026Q3 lands at the end of 2026Q4. Re-run the compiler "
+        "against the new release when it ships.",
+        "- One concept file per class defined in the module "
+        f"({len(own_classes)} classes). Classes defined elsewhere that the "
+        "module files only annotate with restrictions "
+        f"({len(external_classes)}: "
+        + ", ".join(local_name(c) for c in external_classes)
+        + ") are NOT emitted as concepts; they belong to OMG Commons, not "
+        "to this module.",
+        "- `owl:imports` are recorded in each concept as `x-fibo-imports` "
+        "and are not resolved — the compiler does not walk the whole FIBO "
+        "tree.",
+        "- No human steward has verified this bundle; trust tier is "
+        "machine-confirmed via `process:owl-consistency-check` (parse + "
+        "label/definition/restriction checks, no OWL reasoner run).",
+        "",
+        "## Concepts",
+        "",
+    ]
+    for iri in own_classes:
+        index_lines.append(f"- [{classes[iri]['label']}]({in_bundle[iri]})")
+    index_lines.append("")
+    (out_dir / "index.md").write_text("\n".join(index_lines), encoding="utf-8")
+
+    # log.md: no frontmatter; newest date first (section 9).
+    log_lines = [
+        f"## {run_date}",
+        "",
+        f"Compiled FND/Organizations (FormalOrganizations) from FIBO release "
+        f"{args.release} (tag `master_{args.release}`"
+        + (f", commit `{args.release_commit}`" if args.release_commit else "")
+        + f") with {COMPILER_NAME}/{args.compiler_version}.",
+        "",
+        f"- Source files: {', '.join(str(p.name) for p in rdf_files)} "
+        f"({len(graph)} triples parsed).",
+        f"- Concepts emitted: {len(own_classes)} "
+        f"({', '.join(in_bundle[iri] for iri in own_classes)}).",
+        f"- owl:Class blocks not emitted (defined outside this module, "
+        f"restriction-only here): {len(external_classes)} "
+        f"({', '.join(external_classes)}).",
+        f"- owl:imports recorded, not resolved: {len(imports)}.",
+        "- OWL consistency check passed: RDF/XML parsed; every emitted "
+        "class has a label and a definition; every restriction has "
+        "owl:onProperty; every subclass IRI is absolute. No OWL reasoner "
+        "was run and no SHACL validation was run.",
+        "- No human verification recorded: no ontology steward confirmed "
+        "this output.",
+        "",
+    ]
+    (out_dir / "log.md").write_text("\n".join(log_lines), encoding="utf-8")
+
+    print(f"fibo_to_okf.py: parsed {len(rdf_files)} file(s), {len(graph)} triples")
+    print(f"fibo_to_okf.py: emitted {len(own_classes)} concepts to {out_dir}")
+    print(f"fibo_to_okf.py: skipped {len(external_classes)} external restriction-only class(es)")
+    print(f"fibo_to_okf.py: OWL consistency check passed ({len(own_classes)} classes)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
