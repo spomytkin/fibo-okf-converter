@@ -3,3 +3,6 @@ bundles/*
 !bundles/.gitkeep
 # Disposable runtime caches (see scripts/build_bundle.py).
 .okf-cache-*/
+# Python bytecode
+__pycache__/
+*.pyc
