@@ -20,12 +20,13 @@
 Rules:
 
 - Generated output goes in `bundles/` (converter repo) or the bundle repo
-  (`../fibo-okf-bundle/bundles/`), never in this directory.
+  ([spomytkin/fibo-okf-bundle](https://github.com/spomytkin/fibo-okf-bundle)/bundles/),
+  never in this directory.
 - Every run records the pinned FIBO release and the compiler version in the
   generated bundle's root `index.md` and `log.md`.
 - Acceptance checks for output: `validate.py` (0 errors) plus OKF Runtime
   `trust`, `lint-links`, and `graph`.
 
-First run (see `../fibo-okf-bundle/VERIFICATION.md` for the full log):
+First run (see [VERIFICATION.md](https://github.com/spomytkin/fibo-okf-bundle/blob/main/VERIFICATION.md) in the bundle repo for the full log):
 FND Organizations, FIBO 2026Q3 (`master_2026Q3`, `2d73435a4`), 4 concepts,
 `validate.py` 0 errors / 0 warnings, runtime `conformance: true`.

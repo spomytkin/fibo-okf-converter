@@ -1,9 +1,8 @@
 # FIBO → OKF conversion design
 
-Captured from the research report
-(`~/workspace/goals/grow-okf-runtime-adoption/files/OKF-ecosystem-research-2026-11-28.md`,
-section "Materials for our next work (b)") so the converter (part 3) can be
-built without re-reading the report. The design follows the DataOpsLabs
+Captured from ecosystem research done in November 2026 (no public
+FIBO→OKF converter was found at the time) so the converter can be built
+from this design alone. The design follows the DataOpsLabs
 reference architecture "Self-Evolving Financial Ontologies" (~15 Nov 2026),
 Section 4.4 ("Delivering FIBO to agents: OKF as the knowledge layer") and
 Section 8 ("FIBO alignment, the OWL → OKF compilation approach, SHACL

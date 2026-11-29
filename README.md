@@ -4,10 +4,11 @@ Convert the Financial Industry Business Ontology (FIBO) into Open Knowledge
 Format (OKF) v0.3 bundles that agents can read, so the financial industry's
 shared formal model becomes agent-readable knowledge.
 
-**Status: converter built (part 3, 2026-11-28).** `converter/fibo_to_okf.py`
+**Status: converter built (2026-11-28).** `converter/fibo_to_okf.py`
 (`fibo-okf-compiler/0.1.0`, stdlib + rdflib) compiles one FND module to an
 OKF bundle; the first converted bundle lives in the bundle repo
-(`../fibo-okf-bundle/bundles/fibo-fnd-organizations/`, FND Organizations,
+([spomytkin/fibo-okf-bundle](https://github.com/spomytkin/fibo-okf-bundle),
+`bundles/fibo-fnd-organizations/`, FND Organizations,
 4 concepts, FIBO 2026Q3). This repo still holds the upstream OKF skills,
 the conversion design, and the verification that the skills work.
 
@@ -24,12 +25,11 @@ repo will host a deterministic compiler that:
    (`trust`, `lint-links`, `graph`).
 
 See [docs/CONVERSION-DESIGN.md](docs/CONVERSION-DESIGN.md) for the full
-design. No public FIBO→OKF converter was found in the research behind this
-repo (see the research report in the goal workspace), so this is the opening
-this repo fills. The suggested first slice is one FIBO domain (FND
-Foundations is the smallest dependency root; LOAN or SEC are the most
-demoable), proposed afterwards as the first `usecases/fibo/` contribution to
-the upstream OKF repo.
+design. No public FIBO→OKF converter was found in research done in
+November 2026, so this is the opening this repo fills. The suggested
+first slice is one FIBO domain (FND Foundations is the smallest
+dependency root; LOAN or SEC are the most demoable), proposed afterwards
+as the first `usecases/fibo/` contribution to the upstream OKF repo.
 
 ## Upstream skills in use
 
@@ -42,10 +42,7 @@ the upstream OKF repo.
 | Upstream commit | `527e81aff55992be21507e97004286789126f88c` ("Update SPEC.md", 2026-11-18) |
 
 Upstream source (read-only input, not modified):
-
-```
-~/workspace/goals/grow-okf-runtime-adoption/hidden_files/okf-upstream
-```
+https://github.com/open-knowledge-format/open-knowledge-format
 
 ## How the skills are installed / configured
 
@@ -60,10 +57,9 @@ offers two routes:
    folder from `skills/` to `~/.agents/skills/` for the Codex IDE extension,
    or to `~/.gemini/config/skills/` for the Antigravity app and IDE."
 
-This repo uses route 2, the documented copy fallback, because this host has
-no Claude Code / Codex / Antigravity plugin install available. The two skill
-folders were copied verbatim from the upstream clone at the commit above
-into this repo:
+This repo uses route 2, the documented copy fallback for tools without
+plugin support. The two skill folders were copied verbatim from upstream
+at the commit above into this repo:
 
 ```
 skills/okf-generate/   # SKILL.md + references/ + scripts/validate.py
@@ -110,27 +106,28 @@ Verified 2026-11-28: all four upstream sample bundles pass validation with
 `stackoverflow` (32 files), `crypto_bitcoin` (15 files). Full commands and
 output: [VERIFICATION.md](VERIFICATION.md).
 
-## Planned converter layout (scaffolding only)
+## Converter layout
 
 ```
 fibo-okf-converter/
 ├── README.md                    # this file
-├── VERIFICATION.md              # local verification log (commands + output)
+├── VERIFICATION.md              # verification log (commands + output)
 ├── skills/
 │   ├── okf-generate/            # upstream skill, copied verbatim (see above)
 │   └── okf-consume/             # upstream skill, copied verbatim (see above)
-├── converter/                   # converter code (empty for now — part 3)
-│   └── README.md                # what the converter script will do
-├── bundles/                     # generated OKF bundles (empty for now)
-│   └── <domain>/                # e.g. bundles/fnd/ — one bundle per FIBO domain
+├── converter/                   # the compiler
+│   ├── fibo_to_okf.py           # fibo-okf-compiler/0.1.0 (stdlib + rdflib)
+│   └── README.md                # what the converter script does
+├── bundles/                     # generated OKF bundles (empty here —
+│   └── <domain>/                #   output is published in the bundle repo)
 └── docs/
-    └── CONVERSION-DESIGN.md     # mapping design for part 3
+    └── CONVERSION-DESIGN.md     # mapping design
 ```
 
-Rules for later steps:
+Rules:
 
 - `converter/` holds the compiler only; generated output goes in
-  `bundles/`, never mixed into the script directory.
+  `bundles/` or the bundle repo, never mixed into the script directory.
 - Every generated bundle gets a root `index.md` with `okf_version: "0.3"`,
   a one-sentence `description`, and a `license`, per the `okf-generate`
   skill, and a `log.md` entry per run.
@@ -144,6 +141,3 @@ Rules for later steps:
 - FIBO repo: https://github.com/edmcouncil/fibo
 - FIBO→OKF reference architecture (DataOpsLabs, ~15 Nov 2026):
   https://blog.dataopslabs.com/self-evolving-financial-ontologies-how-multi-agent-ai-learns-to-discover-enterprise-schemas-from-financial-documents
-- Research report behind this design:
-  `~/workspace/goals/grow-okf-runtime-adoption/files/OKF-ecosystem-research-2026-11-28.md`,
-  section "Materials for our next work (b)".
