@@ -193,10 +193,13 @@ def main(argv: list[str] | None = None) -> int:
         "failures": failures,
         "checks": checks,
     }
-    (out_dir / "validation.json").write_text(
-        json.dumps(validation, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    # Scrub local absolute paths before writing: the manifest is committed
+    # to the public bundle repo, where /home/... paths do not belong.
+    # (The runtime commands need absolute paths at run time; the record
+    # keeps the bundle-relative form.)
+    validation_text = json.dumps(validation, indent=2, ensure_ascii=False, sort_keys=True)
+    validation_text = validation_text.replace(str(out_dir), out_dir.name)
+    (out_dir / "validation.json").write_text(validation_text + "\n", encoding="utf-8")
     print(f"build_bundle.py: validation verdict: {verdict} "
           f"(validate.py errors={checks['validate_py']['errors']}, "
           f"warnings={checks['validate_py']['warnings']}, info={checks['validate_py']['info']})")
