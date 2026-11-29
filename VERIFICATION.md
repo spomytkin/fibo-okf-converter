@@ -155,3 +155,53 @@ Outcome: **PASS.** Files present:
   into `hidden_files/fibo` was not waited for and not touched, per the task.
 - **No converter code, no bundles, nothing published or pushed.** As
   specified: scaffolding only.
+
+## 4. OKF 0.3 update + provenance manifest + repeatable build (2026-11-29)
+
+`fibo-okf-compiler/0.1.0` -> `0.2.0`. The 0.1.0 emission was already
+OKF 0.3 in shape, but two keys violated 0.3 hygiene and are now fixed:
+per-concept `okf_version` removed (bundle-root index only, §8.1) and
+`fibo_release` renamed to `x-fibo-release` (concepts and root index).
+The upstream validator previously reported 4 info findings (I203) for
+these keys; the regenerated bundle now reports 0 errors / 0 warnings /
+0 info.
+
+Provenance recording follows the `owl2okf` pattern from the
+spomytkin/fibo-okf fork's `compiler.py` (source hashes, actual git
+revision, dependency versions), adapted: the compiler auto-discovers the
+git HEAD of `--fibo-dir` (`--release-commit` overrides), hashes each
+source `.rdf` file, and writes `provenance.json` into the bundle
+(source repo URL + revision, source files + SHA-256, compiler version +
+SHA-256 of the compiler script itself — the mapping digest — Python and
+rdflib versions, `generated_at`, `stale_after`). Module-specific strings
+(tags, title, description, `x-fibo-module`) are now derived from
+`--domain`/`--module` instead of hard-coded to Organizations.
+
+`scripts/build_bundle.py` is the repeatable producer build: compiler +
+upstream `validate.py` + OKF Runtime (`bundle-info`, `conformance`,
+`trust`, `lint-links`) + `okf-schema` when installed, writing
+`validation.json` into the bundle (a skipped check is recorded as
+skipped, never as a pass). `tests/test_fibo_to_okf.py` (stdlib unittest,
+7 tests) covers the 0.3 emission, the manifest hashes, and the OWL
+consistency-check failure. Environment for this run: Python 3.12.3,
+PyYAML 6.0.1 (installed into the fibo venv for this run — it previously
+had rdflib 7.6.0 and okf-schema 0.19.0 but no PyYAML), rdflib 7.6.0,
+OKF Runtime musework clone at `2763263` (PR #8 head).
+
+Commands:
+
+```bash
+python3 -m unittest discover -s tests -v
+# 7 tests, 0 failures
+python3 scripts/build_bundle.py --fibo-dir <fibo-2026q3 worktree> \
+  --module Organizations --release 2026Q3 --stale-after 2026-12-31 \
+  --out bundles/fibo-fnd-organizations \
+  --runtime <okf-runtime-musework clone> --force
+```
+
+Outcome: **PASS.** `validate.py` 0 errors / 0 warnings / 0 info;
+runtime `conformance: true`, trust 4 machine-confirmed / 0 stale,
+`lint-links` clean; `okf-schema` conformant (4 W7 block-style-list
+warnings, valid OKF, left as-is). One fix during this run: the build
+script first passed a relative `--root` to the runtime CLI, which runs
+with cwd=runtime — fixed by resolving the output path to absolute.

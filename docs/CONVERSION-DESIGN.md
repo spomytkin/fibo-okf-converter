@@ -1,8 +1,7 @@
 # FIBO → OKF conversion design
 
-Captured from ecosystem research done in November 2026 (no public
-FIBO→OKF converter was found at the time) so the converter can be built
-from this design alone. The design follows the DataOpsLabs
+Captured from ecosystem research done in November 2026 so the converter
+can be built from this design alone. The design follows the DataOpsLabs
 reference architecture "Self-Evolving Financial Ontologies" (~15 Nov 2026),
 Section 4.4 ("Delivering FIBO to agents: OKF as the knowledge layer") and
 Section 8 ("FIBO alignment, the OWL → OKF compilation approach, SHACL
@@ -11,8 +10,16 @@ validation"):
 https://blog.dataopslabs.com/self-evolving-financial-ontologies-how-multi-agent-ai-learns-to-discover-enterprise-schemas-from-financial-documents
 
 That piece is a reference architecture, explicitly "not a description of any
-employer's production system" — not a shipped tool. No public FIBO→OKF
-converter was found.
+employer's production system" — not a shipped tool.
+
+Correction (2026-11-29): the research's "no public FIBO→OKF converter was
+found" was wrong. An earlier converter, `owl2okf`, exists in the
+[spomytkin/fibo-okf](https://github.com/spomytkin/fibo-okf) fork (a packaged
+CLI, `converter/`, that produced a full 2026-07-01 all-FIBO bundle in OKF
+0.2). This repo is the newer, Organizations-focused implementation that
+emits OKF 0.3. Its provenance recording (source hashes, actual git
+revision, dependency versions) follows the `owl2okf` pattern from that
+fork's `compiler.py`; `owl2okf` itself is not rewritten here.
 
 ## 1. Direction: compile OKF *from* OWL, never the reverse
 
@@ -23,14 +30,17 @@ regenerate.
 
 ## 2. Pin the FIBO release
 
-- Record the pinned release in frontmatter, e.g. `fibo_release: "2026Q3"`.
+- Record the pinned release in frontmatter as the `x-fibo-release`
+  extension key, e.g. `x-fibo-release: "2026Q3"`. (A bare `fibo_release`
+  key would be flagged by the upstream validator, I203; `okf_version`
+  belongs only in the bundle-root `index.md`, §8.1.)
 - Set `stale_after` to the **next** FIBO release, so bundles go stale on
   schedule (FIBO publishes quarterly: Production at quarter-end,
   Development in real time).
-- **Open decision for part 3:** which release to pin first. The `2026Q3`
-  value above is only the report's example format, not a chosen pin. Record
-  the chosen release in the bundle's root `index.md` and in `log.md` when
-  part 3 picks it.
+- Decided 2026-11-28: release **2026Q3** (tag `master_2026Q3`, commit
+  `2d73435a4419b66b7c9f44cb9763e35fe8ac7890`), first slice FND
+  Organizations. Recorded in the bundle's root `index.md`, in `log.md`,
+  and in `provenance.json`.
 
 ## 3. One concept file per FIBO class
 
@@ -63,7 +73,7 @@ semantics into prose only.
 
 ## 5. Trust fields carry the compiler's audit trail
 
-- `generated: {by: fibo-okf-compiler/1.0, at: ...}` — the compiler is the
+- `generated: {by: fibo-okf-compiler/0.2.0, at: ...}` — the compiler is the
   producer; bump the compiler version when its mapping changes.
 - `verified:` with a `process:owl-consistency-check` entry (the OWL-side
   consistency check) and a `human:ontology-steward` entry (only when a named
@@ -76,6 +86,25 @@ semantics into prose only.
   (recent FIBO releases removed long-deprecated concepts). Omit `status`
   for stable content. For removed/renamed FIBO concepts, keep a deprecated
   concept at the old path with `superseded_by` pointing at the replacement.
+
+## 5b. Provenance manifest and repeatable build
+
+- Every generated bundle carries `provenance.json`: source repo URL +
+  actual git revision of the FIBO checkout (auto-discovered, never
+  assumed), per-file SHA-256 hashes of the source `.rdf` files, compiler
+  name/version + SHA-256 of the compiler script itself (the mapping rules
+  live in the script, so its hash is the mapping digest), Python and
+  dependency versions, `generated_at`, `stale_after`. This is the
+  `owl2okf` provenance pattern, adapted.
+- `scripts/build_bundle.py` is the repeatable producer build: it runs the
+  compiler, then the upstream validator, the OKF Runtime (`bundle-info`,
+  `conformance`, `trust`, `lint-links`), and `okf-schema` when installed,
+  and writes `validation.json` into the bundle (verdict + per-tool
+  results; a skipped check is recorded as skipped, never as a pass).
+  `tests/test_fibo_to_okf.py` covers the 0.3 emission and the manifest.
+- The converter and the FIBO checkout stay on the producer side. The
+  build's outputs — bundles + `provenance.json` + `validation.json` — are
+  what get committed to the bundle repo.
 
 ## 6. SHACL validates the graph that OKF cannot
 
@@ -144,14 +173,15 @@ mover advantage, and the v0.3 launch post explicitly invites use-case PRs).
 
 - **FND Foundations** is the smallest dependency root.
 - **LOAN or SEC** are the most demoable.
-- Part 3 picks the domain; the choice and the pinned release go in the
-  bundle's root `index.md` and `log.md`.
+- Decided 2026-11-28: first slice is FND Organizations
+  (FormalOrganizations), FIBO 2026Q3 — 4 concepts, in the bundle repo.
 
 ## 11. What part 3 needs to decide (open items)
 
-- Which FIBO release to pin first (see §2).
-- Which domain is the first slice (see §10).
+- Which FIBO release to pin first (see §2). — Decided: 2026Q3.
+- Which domain is the first slice (see §10). — Decided: FND Organizations.
 - Where the mapping state (§7) is recorded: `x-fibo-*` frontmatter key vs.
-  a converter-side mapping table.
-- Compiler version string (`fibo-okf-compiler/1.0` is the report's example,
-  not a fixed version).
+  a converter-side mapping table. — Decided: per-concept
+  `x-fibo-mapping-state` frontmatter key (`exact` for the first slice).
+- Compiler version string. — `fibo-okf-compiler/0.2.0` (0.3 emission +
+  provenance manifest, 2026-11-29).

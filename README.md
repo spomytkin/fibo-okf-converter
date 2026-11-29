@@ -4,9 +4,12 @@ Convert the Financial Industry Business Ontology (FIBO) into Open Knowledge
 Format (OKF) v0.3 bundles that agents can read, so the financial industry's
 shared formal model becomes agent-readable knowledge.
 
-**Status: converter built (2026-11-28).** `converter/fibo_to_okf.py`
-(`fibo-okf-compiler/0.1.0`, stdlib + rdflib) compiles one FND module to an
-OKF bundle; the first converted bundle lives in the bundle repo
+**Status: converter built (2026-11-28), OKF 0.3 + provenance (2026-11-29).**
+`converter/fibo_to_okf.py` (`fibo-okf-compiler/0.2.0`, stdlib + rdflib)
+compiles one FIBO module to an OKF 0.3 bundle with a machine-readable
+`provenance.json` manifest; `scripts/build_bundle.py` runs the compiler
+and all validations repeatably (`tests/` covers the 0.3 emission). The
+first converted bundle lives in the bundle repo
 ([spomytkin/fibo-okf-bundle](https://github.com/spomytkin/fibo-okf-bundle),
 `bundles/fibo-fnd-organizations/`, FND Organizations,
 4 concepts, FIBO 2026Q3). This repo still holds the upstream OKF skills,
@@ -25,8 +28,12 @@ repo will host a deterministic compiler that:
    (`trust`, `lint-links`, `graph`).
 
 See [docs/CONVERSION-DESIGN.md](docs/CONVERSION-DESIGN.md) for the full
-design. No public FIBO→OKF converter was found in research done in
-November 2026, so this is the opening this repo fills. The suggested
+design. Note on prior art: an earlier FIBO→OKF converter, `owl2okf`,
+exists in the [spomytkin/fibo-okf](https://github.com/spomytkin/fibo-okf)
+fork (a packaged CLI that produced a full 2026-07-01 all-FIBO bundle in
+OKF 0.2). This repo is the newer, Organizations-focused implementation
+that emits OKF 0.3; its provenance recording (source hashes, git revision,
+dependency versions) follows the `owl2okf` pattern. The suggested
 first slice is one FIBO domain (FND Foundations is the smallest
 dependency root; LOAN or SEC are the most demoable), proposed afterwards
 as the first `usecases/fibo/` contribution to the upstream OKF repo.
@@ -116,10 +123,15 @@ fibo-okf-converter/
 │   ├── okf-generate/            # upstream skill, copied verbatim (see above)
 │   └── okf-consume/             # upstream skill, copied verbatim (see above)
 ├── converter/                   # the compiler
-│   ├── fibo_to_okf.py           # fibo-okf-compiler/0.1.0 (stdlib + rdflib)
+│   ├── fibo_to_okf.py           # fibo-okf-compiler/0.2.0 (stdlib + rdflib)
 │   └── README.md                # what the converter script does
-├── bundles/                     # generated OKF bundles (empty here —
-│   └── <domain>/                #   output is published in the bundle repo)
+├── scripts/
+│   └── build_bundle.py          # repeatable producer build: compile +
+│                                #   validate + provenance + validation.json
+├── tests/
+│   └── test_fibo_to_okf.py      # 0.3 emission + provenance (unittest)
+├── bundles/                     # generated OKF bundles (build staging —
+│   └── <bundle>/                #   published output lives in the bundle repo)
 └── docs/
     └── CONVERSION-DESIGN.md     # mapping design
 ```
@@ -130,7 +142,10 @@ Rules:
   `bundles/` or the bundle repo, never mixed into the script directory.
 - Every generated bundle gets a root `index.md` with `okf_version: "0.3"`,
   a one-sentence `description`, and a `license`, per the `okf-generate`
-  skill, and a `log.md` entry per run.
+  skill, and a `log.md` entry per run — plus `provenance.json` (source
+  repo + revision, source file hashes, compiler version + script digest,
+  dependency versions) and `validation.json` (validator + runtime +
+  okf-schema results), both written by `scripts/build_bundle.py`.
 - Acceptance checks for converter output: `validate.py` (0 errors) plus
   OKF Runtime `trust`, `lint-links`, and `graph` on the produced bundle.
 

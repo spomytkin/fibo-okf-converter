@@ -1,0 +1,5 @@
+# Build staging output lives in the bundle repo, not here.
+bundles/*
+!bundles/.gitkeep
+# Disposable runtime caches (see scripts/build_bundle.py).
+.okf-cache-*/

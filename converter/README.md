@@ -1,12 +1,18 @@
-# converter/ — the FIBO → OKF compiler (built in part 3, 2026-11-28)
+# converter/ — the FIBO → OKF compiler (built in part 3, 2026-11-28; 0.3 + provenance 2026-11-29)
 
-- `fibo_to_okf.py` — `fibo-okf-compiler/0.1.0`. Python 3, stdlib + `rdflib`
+- `fibo_to_okf.py` — `fibo-okf-compiler/0.2.0`. Python 3, stdlib + `rdflib`
   (`pip install rdflib`). No hard-coded user/repo paths: CLI flags
-  `--fibo-dir`, `--module`, `--out`, `--release`, `--release-commit`,
+  `--fibo-dir`, `--domain`, `--module`, `--out`, `--release`,
+  `--release-commit` (default: actual git HEAD of `--fibo-dir`),
   `--stale-after`, `--compiler-version`, `--generated-at`.
-- Reads one FND module (`<fibo-dir>/FND/<Module>/*.rdf`) from a pinned FIBO
-  release and emits one OKF concept file per class defined in the module's
-  own namespace, plus root `index.md` and `log.md`.
+- Reads one module (`<fibo-dir>/<DOMAIN>/<Module>/*.rdf`) from a pinned FIBO
+  release and emits one OKF 0.3 concept file per class defined in the
+  module's own namespace, plus root `index.md`, `log.md`, and
+  `provenance.json` (source repo URL + git revision, per-file SHA-256,
+  compiler version + script digest, dependency versions).
+- OKF 0.3 hygiene: `okf_version` appears only in the bundle-root `index.md`
+  (§8.1); the release is recorded as `x-fibo-release` (a bare
+  `fibo_release` is flagged by the upstream validator, I203).
 - `owl:imports` are recorded as `x-fibo-imports`, not resolved; the compiler
   never walks the whole FIBO tree.
 - `owl:Class` blocks for classes defined outside the module (restriction-only
@@ -23,10 +29,13 @@ Rules:
   ([spomytkin/fibo-okf-bundle](https://github.com/spomytkin/fibo-okf-bundle)/bundles/),
   never in this directory.
 - Every run records the pinned FIBO release and the compiler version in the
-  generated bundle's root `index.md` and `log.md`.
+  generated bundle's root `index.md` and `log.md`, and the full provenance
+  in `provenance.json`.
 - Acceptance checks for output: `validate.py` (0 errors) plus OKF Runtime
-  `trust`, `lint-links`, and `graph`.
+  `trust`, `lint-links`, and `graph`. Run them via the repeatable build:
+  `python3 scripts/build_bundle.py --fibo-dir <fibo> --module Organizations
+  --release 2026Q3 --out bundles/fibo-fnd-organizations --runtime <runtime>`.
 
 First run (see [VERIFICATION.md](https://github.com/spomytkin/fibo-okf-bundle/blob/main/VERIFICATION.md) in the bundle repo for the full log):
 FND Organizations, FIBO 2026Q3 (`master_2026Q3`, `2d73435a4`), 4 concepts,
-`validate.py` 0 errors / 0 warnings, runtime `conformance: true`.
+`validate.py` 0 errors / 0 warnings / 0 info, runtime `conformance: true`.

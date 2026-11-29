@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
 """FIBO -> OKF compiler (fibo-okf-compiler).
 
-Reads one FIBO FND module (RDF/XML) from a pinned FIBO release and emits an
+Reads one FIBO module (RDF/XML) from a pinned FIBO release and emits an
 OKF v0.3 bundle: one ``.md`` concept file per class defined in the module,
-plus a bundle-root ``index.md`` and a ``log.md`` entry.
+plus a bundle-root ``index.md``, a ``log.md`` entry, and a machine-readable
+``provenance.json`` manifest (source repo URL + git revision, per-file
+SHA-256 hashes, compiler version + script digest, dependency versions).
 
 Design: ``docs/CONVERSION-DESIGN.md`` in the fibo-okf-converter repo.
+Provenance recording follows the owl2okf pattern (``compiler.py`` in the
+spomytkin/fibo-okf fork): the actual git revision of the source checkout,
+per-file source hashes, and dependency versions -- adapted here, since the
+mapping rules live in this script, whose SHA-256 is the mapping digest.
+
 Rules implemented here:
 
 * OWL stays the source of truth; OKF is compiled from it, never hand-edited
   to fix meaning. Re-run per FIBO release.
 * One concept file per FIBO class, ``type: Ontology Class``, ``resource:``
   the canonical IRI, the class definition as body prose.
-* Typed relations go in ``x-fibo-*`` extension keys (``x-fibo-subclass-of``,
-  ``x-fibo-restrictions``, ``x-fibo-imports``); body links carry the
-  human-readable graph.
+* OKF 0.3 hygiene: ``okf_version`` appears only in the bundle-root
+  ``index.md`` (§8.1); the release is recorded as the ``x-fibo-release``
+  extension key (a bare ``fibo_release`` would be flagged by the upstream
+  validator, I203). Typed relations go in ``x-fibo-*`` extension keys
+  (``x-fibo-subclass-of``, ``x-fibo-restrictions``, ``x-fibo-imports``);
+  body links carry the human-readable graph.
 * Only classes defined in the module's own namespace are emitted as
   concepts. ``owl:Class`` blocks in the module files that only add
   restrictions to classes defined elsewhere (e.g. OMG Commons) are NOT
@@ -38,20 +48,29 @@ installed cleanly) and is not implemented.
 
 Usage:
     python3 fibo_to_okf.py --fibo-dir <fibo-checkout-at-pinned-release> \\
-        --module Organizations --out <bundle-dir> --release 2026Q3 \\
-        --release-commit 2d73435a4... --stale-after 2026-12-31 \\
-        --compiler-version 0.1.0
+        --domain FND --module Organizations --out <bundle-dir> \\
+        --release 2026Q3 --stale-after 2026-12-31 \\
+        --compiler-version 0.2.0
+
+    --release-commit overrides the git revision auto-discovered from
+    --fibo-dir. --generated-at pins generated.at/verified[].at for
+    reproducible builds.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import platform
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 try:
+    import rdflib
     from rdflib import Graph, Literal, URIRef
     from rdflib.namespace import OWL, RDF, RDFS, SKOS
 except ImportError:  # pragma: no cover - rdflib is a hard requirement
@@ -65,8 +84,6 @@ COMPILER_NAME = "fibo-okf-compiler"
 EXPLANATORY_NOTE = URIRef(
     "https://www.omg.org/spec/Commons/AnnotationVocabulary/explanatoryNote"
 )
-# FIBO module files live under <fibo-dir>/FND/<Module>/*.rdf
-FND_DIR = "FND"
 
 # A date is the next quarter-end after the pinned 2026Q3 release; the
 # caller passes --stale-after explicitly. Default below is only a fallback.
@@ -89,6 +106,56 @@ def first_sentence(text: str) -> str:
     text = " ".join(text.split())
     match = re.match(r"^(.*?[.!?])(\s|$)", text)
     return (match.group(1) if match else text).strip()
+
+
+def sha256_file(path: Path) -> str:
+    """SHA-256 hex digest of a file (provenance recording)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def git_revision(directory: Path) -> str | None:
+    """Actual git HEAD of the source checkout, or None when unavailable.
+
+    Follows the owl2okf provenance pattern (compiler.py in the
+    spomytkin/fibo-okf fork): record the real revision of the source
+    tree, never an assumed one. Failures are silent -- the caller falls
+    back to the explicit --release-commit value.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def git_remote_url(directory: Path) -> str | None:
+    """Remote origin URL of the source checkout, or None when unavailable."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), "config", "--get", "remote.origin.url"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def quarter_label(date_str: str) -> str:
+    """Quarter label for a YYYY-MM-DD date, e.g. 2026-12-31 -> 2026Q4."""
+    year, month, _day = date_str.split("-", 2)
+    quarter = (int(month) - 1) // 3 + 1
+    return f"{year}Q{quarter}"
 
 
 def yaml_quote(value: str) -> str:
@@ -196,6 +263,9 @@ def render_concept(
     generated_at: str,
     compiler_version: str,
     module_iri: str,
+    domain: str,
+    module_name: str,
+    module_label: str,
 ) -> str:
     """Render one OKF concept file (frontmatter + body)."""
     lines: list[str] = ["---"]
@@ -204,12 +274,12 @@ def render_concept(
     lines.append(f"description: {yaml_quote(first_sentence(definition))}")
     lines.append(f"resource: {yaml_quote(iri)}")
     lines.append("tags:")
-    lines.extend(yaml_str_list(["fibo", "fnd", "organizations"]))
+    lines.extend(yaml_str_list(["fibo", domain.lower(), module_name.lower()]))
     lines.append("sources:")
     lines.append(f"  - id: {yaml_quote('fibo-' + release.lower())}")
     lines.append(f"    resource: {yaml_quote(module_iri)}")
     lines.append(
-        "    title: " + yaml_quote(f"FIBO FND Organizations — FormalOrganizations ({release})")
+        "    title: " + yaml_quote(f"FIBO {module_label} ({release})")
     )
     lines.append(f"generated:")
     lines.append(f"  by: {yaml_quote(f'{COMPILER_NAME}/{compiler_version}')}")
@@ -219,8 +289,10 @@ def render_concept(
     lines.append(f"    at: {yaml_quote(generated_at)}")
     lines.append("status: stable")
     lines.append(f"stale_after: {yaml_quote(stale_after)}")
-    lines.append('okf_version: "0.3"')
-    lines.append(f"fibo_release: {yaml_quote(release)}")
+    # OKF 0.3: okf_version belongs only in the bundle-root index (§8.1);
+    # per-concept okf_version would be flagged as an unprefixed extension
+    # key (upstream validate.py I203). The release is an x- extension key.
+    lines.append(f"x-fibo-release: {yaml_quote(release)}")
     if release_commit:
         lines.append(f"x-fibo-release-commit: {yaml_quote(release_commit)}")
     lines.append("x-fibo-mapping-state: exact")
@@ -284,19 +356,21 @@ def render_concept(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compile one FIBO module to an OKF bundle.")
     parser.add_argument("--fibo-dir", required=True, help="FIBO checkout at the pinned release")
-    parser.add_argument("--module", required=True, help="FND module directory name, e.g. Organizations")
+    parser.add_argument("--domain", default="FND", help="FIBO domain directory, e.g. FND (default %(default)s)")
+    parser.add_argument("--module", required=True, help="module directory name, e.g. Organizations")
     parser.add_argument("--out", required=True, help="output bundle directory")
     parser.add_argument("--release", required=True, help="pinned FIBO release, e.g. 2026Q3")
-    parser.add_argument("--release-commit", default=None, help="pinned release commit hash")
+    parser.add_argument("--release-commit", default=None,
+                        help="pinned release commit hash (default: actual git HEAD of --fibo-dir)")
     parser.add_argument("--stale-after", default=DEFAULT_STALE_AFTER,
                         help="stale_after date, default %(default)s (next quarter-end)")
-    parser.add_argument("--compiler-version", default="0.1.0", help="compiler version")
+    parser.add_argument("--compiler-version", default="0.2.0", help="compiler version")
     parser.add_argument("--generated-at", default=None,
                         help="RFC 3339 timestamp for generated.at/verified[].at (default: now, UTC)")
     args = parser.parse_args(argv)
 
     fibo_dir = Path(args.fibo_dir)
-    module_dir = fibo_dir / FND_DIR / args.module
+    module_dir = fibo_dir / args.domain / args.module
     if not module_dir.is_dir():
         print(f"fibo_to_okf.py: module directory not found: {module_dir}", file=sys.stderr)
         return 2
@@ -307,6 +381,17 @@ def main(argv: list[str] | None = None) -> int:
     graph, rdf_files = parse_module(module_dir)
     namespace = module_namespace(graph)
     module_iri = namespace.rstrip("/")
+    ontology_name = local_name(module_iri)
+    module_label = f"{args.domain} {args.module} — {ontology_name}"
+    module_path = f"{args.domain}/{args.module}/{ontology_name}"
+
+    # Provenance (owl2okf pattern): the actual git revision of the source
+    # checkout and per-file SHA-256 hashes, recorded in provenance.json.
+    # --release-commit overrides the discovered revision.
+    release_commit = args.release_commit or git_revision(fibo_dir)
+    source_repo = git_remote_url(fibo_dir)
+    source_hashes = {path.name: sha256_file(path) for path in rdf_files}
+    script_sha256 = sha256_file(Path(__file__).resolve())
 
     imports = sorted({str(o) for o in graph.objects(None, OWL.imports)})
 
@@ -374,46 +459,97 @@ def main(argv: list[str] | None = None) -> int:
             imports=imports,
             in_bundle=in_bundle,
             release=args.release,
-            release_commit=args.release_commit,
+            release_commit=release_commit,
             stale_after=args.stale_after,
             generated_at=generated_at,
             compiler_version=args.compiler_version,
             module_iri=module_iri,
+            domain=args.domain,
+            module_name=args.module,
+            module_label=module_label,
         )
         (out_dir / in_bundle[iri]).write_text(text, encoding="utf-8")
 
+    # Provenance manifest (machine-readable): source repo URL + commit SHA,
+    # per-file source hashes, compiler version + script digest (the mapping
+    # rules live in this script, so its hash is the mapping digest), and
+    # dependency versions -- the owl2okf provenance pattern, adapted here.
+    manifest = {
+        "bundle_format": "OKF",
+        "okf_version": "0.3",
+        "bundle_name": out_dir.name,
+        "source": {
+            "fibo_release": args.release,
+            "source_repo": source_repo,
+            "git_revision": release_commit,
+            "module": module_path,
+            "module_iri": module_iri,
+            "imports": imports,
+            "source_files": [
+                {"path": path.name, "sha256": source_hashes[path.name], "format": "RDF/XML"}
+                for path in rdf_files
+            ],
+        },
+        "compiler": {
+            "name": COMPILER_NAME,
+            "version": args.compiler_version,
+            "script_sha256": script_sha256,
+            "python_version": platform.python_version(),
+            "dependencies": {"rdflib": rdflib.__version__},
+        },
+        "statistics": {
+            "triples": len(graph),
+            "entities_projected": len(own_classes),
+            "entities_skipped_external": len(external_classes),
+        },
+        "generated_at": generated_at,
+        "stale_after": args.stale_after,
+    }
+    (out_dir / "provenance.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
     # Bundle-root index.md (frontmatter allowed here, section 8.1).
+    # OKF 0.3: only okf_version/title/description/license plus x- keys;
+    # the release goes in x-fibo-release, not a bare fibo_release.
     index_lines = [
         "---",
         'okf_version: "0.3"',
-        'title: "FIBO FND Organizations (FormalOrganizations)"',
-        'description: "FIBO Foundations Organizations module (FormalOrganizations ontology) compiled from OWL to OKF: classes, subclass relations and restrictions for employment by formal organizations."',
+        f"title: {yaml_quote(f'FIBO {module_label}')}",
+        "description: "
+        + yaml_quote(
+            f"FIBO {module_label} module compiled from OWL to OKF: "
+            "classes, subclass relations and restrictions."
+        ),
         'license: "MIT"',
-        f"fibo_release: {yaml_quote(args.release)}",
+        f"x-fibo-release: {yaml_quote(args.release)}",
     ]
-    if args.release_commit:
-        index_lines.append(f"x-fibo-release-commit: {yaml_quote(args.release_commit)}")
+    if release_commit:
+        index_lines.append(f"x-fibo-release-commit: {yaml_quote(release_commit)}")
     index_lines += [
         f"x-fibo-release-tag: {yaml_quote('master_' + args.release)}",
-        f"x-fibo-module: {yaml_quote('FND/Organizations/FormalOrganizations')}",
+        f"x-fibo-module: {yaml_quote(module_path)}",
         f"x-fibo-source-files: {yaml_quote(', '.join(p.name for p in rdf_files))}",
         f"stale_after: {yaml_quote(args.stale_after)}",
         "---",
         "",
-        "# FIBO FND Organizations — FormalOrganizations",
+        f"# FIBO {module_label}",
         "",
         "An OKF v0.3 bundle compiled from the Financial Industry Business "
-        "Ontology (FIBO), Foundations (FND) / Organizations module, "
-        "FormalOrganizations ontology.",
+        f"Ontology (FIBO), {args.domain} / {args.module} module, "
+        f"{ontology_name} ontology.",
         "",
         f"- Pinned FIBO release: **{args.release}** "
         f"(tag `master_{args.release}`"
-        + (f", commit `{args.release_commit}`" if args.release_commit else "")
+        + (f", commit `{release_commit}`" if release_commit else "")
         + ").",
         "- `stale_after` is the next quarterly FIBO release "
-        f"({args.stale_after}, quarter-end 2026Q4) — assumption: FIBO "
-        "publishes Production releases at quarter-end, so the next release "
-        "after 2026Q3 lands at the end of 2026Q4. Re-run the compiler "
+        f"({args.stale_after}, quarter-end {quarter_label(args.stale_after)}) "
+        "— assumption: FIBO publishes Production releases at quarter-end, "
+        "so the next release after "
+        f"{args.release} lands at the end of "
+        f"{quarter_label(args.stale_after)}. Re-run the compiler "
         "against the new release when it ships.",
         "- One concept file per class defined in the module "
         f"({len(own_classes)} classes). Classes defined elsewhere that the "
@@ -441,13 +577,16 @@ def main(argv: list[str] | None = None) -> int:
     log_lines = [
         f"## {run_date}",
         "",
-        f"Compiled FND/Organizations (FormalOrganizations) from FIBO release "
+        f"Compiled {module_path} from FIBO release "
         f"{args.release} (tag `master_{args.release}`"
-        + (f", commit `{args.release_commit}`" if args.release_commit else "")
+        + (f", commit `{release_commit}`" if release_commit else "")
         + f") with {COMPILER_NAME}/{args.compiler_version}.",
         "",
         f"- Source files: {', '.join(str(p.name) for p in rdf_files)} "
         f"({len(graph)} triples parsed).",
+        "- Source SHA-256: "
+        + ", ".join(f"{name} {digest[:10]}" for name, digest in sorted(source_hashes.items()))
+        + ".",
         f"- Concepts emitted: {len(own_classes)} "
         f"({', '.join(in_bundle[iri] for iri in own_classes)}).",
         f"- owl:Class blocks not emitted (defined outside this module, "
@@ -460,6 +599,9 @@ def main(argv: list[str] | None = None) -> int:
         "was run and no SHACL validation was run.",
         "- No human verification recorded: no ontology steward confirmed "
         "this output.",
+        "- Provenance manifest: provenance.json (source repo + revision, "
+        "source file hashes, compiler version + script digest, dependency "
+        "versions).",
         "",
     ]
     (out_dir / "log.md").write_text("\n".join(log_lines), encoding="utf-8")
