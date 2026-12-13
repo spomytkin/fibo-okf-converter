@@ -28,6 +28,17 @@ Rules implemented here:
   validator, I203). Typed relations go in ``x-fibo-*`` extension keys
   (``x-fibo-subclass-of``, ``x-fibo-restrictions``, ``x-fibo-imports``);
   body links carry the human-readable graph.
+* Restrictions and anonymous subclass expressions render structurally and
+  recursively (``hasBorrower some (isPlayedBy some LegalEntity)``,
+  ``(comprises some SecurityAgreement or comprises some Guaranty)``):
+  nested blank-node fillers, ``owl:unionOf`` / ``owl:intersectionOf`` /
+  ``owl:complementOf`` / ``owl:oneOf``, ``owl:hasValue``, qualified and
+  unqualified cardinality, and datatype facets are all rendered from
+  their structure, never as blank-node ids, so output is deterministic
+  across rebuilds. Named fillers are also recorded as full IRIs in
+  ``x-fibo-filler-iris`` so graph / reverse-reference consumers can
+  resolve them unambiguously; anonymous non-restriction subclass
+  expressions go in ``x-fibo-subclass-expressions``.
 * Only classes defined in the module's own namespace are emitted as
   concepts. ``owl:Class`` blocks in the module files that only add
   restrictions to classes defined elsewhere (e.g. OMG Commons) are NOT
@@ -40,9 +51,10 @@ Rules implemented here:
   ``process:owl-consistency-check`` entry only when the parse actually
   succeeded. What that check covers (no OWL reasoner is run): the RDF/XML
   parses, every emitted class has a label and a definition, every
-  restriction has an ``owl:onProperty``, and every subclass IRI is
-  absolute. No ``human:`` verification is recorded -- no steward has
-  confirmed this output.
+  restriction and anonymous subclass expression renders structurally
+  (no blank-node ids), and every subclass IRI is absolute. No
+  ``human:`` verification is recorded -- no steward has confirmed
+  this output.
 
 Requires ``rdflib`` (``pip install rdflib``). If rdflib is unavailable the
 script fails with a clear message instead of producing output; a stdlib
@@ -74,8 +86,8 @@ from pathlib import Path
 
 try:
     import rdflib
-    from rdflib import Graph, Literal, URIRef
-    from rdflib.namespace import OWL, RDF, RDFS, SKOS
+    from rdflib import BNode, Graph, Literal, URIRef
+    from rdflib.namespace import OWL, RDF, RDFS, SKOS, XSD
 except ImportError:  # pragma: no cover - rdflib is a hard requirement
     sys.exit(
         "fibo_to_okf.py: rdflib is required but not installed "
@@ -94,8 +106,11 @@ DEFAULT_STALE_AFTER = "2026-12-31"
 
 
 def local_name(iri: str) -> str:
-    """Last path segment of an IRI, e.g. .../FormalOrganizations/Employee -> Employee."""
-    return iri.rstrip("/").rsplit("/", 1)[-1]
+    """Last segment of an IRI, e.g. .../FormalOrganizations/Employee -> Employee.
+
+    Handles fragment IRIs too: .../XMLSchema#minExclusive -> minExclusive.
+    """
+    return iri.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
 
 
 def slug(local: str) -> str:
@@ -178,42 +193,292 @@ def yaml_key_list(key: str, items: list[str]) -> list[str]:
     return [f"{key}:"] + yaml_str_list(items)
 
 
-def render_restriction(graph: Graph, restriction) -> str | None:
-    """Render an owl:Restriction blank node as e.g. 'isEmployedIn some Employment'.
+# Recursion guard for class-expression rendering: FIBO nesting is shallow
+# (a restriction inside a union inside a restriction); anything deeper is
+# rendered as an ellipsis placeholder instead of recursing forever on a
+# cyclic or pathological graph.
+MAX_EXPRESSION_DEPTH = 10
 
-    Handles someValuesFrom / allValuesFrom / onClass + qualified cardinality
-    / min/maxQualifiedCardinality / onDataRange. Returns None when the node
-    has no owl:onProperty (malformed restriction).
+# Datatype facet predicates -> Manchester-style symbols.
+FACET_SYMBOLS = {
+    "minExclusive": ">",
+    "maxExclusive": "<",
+    "minInclusive": ">=",
+    "maxInclusive": "<=",
+    "length": "length",
+    "minLength": "minLength",
+    "maxLength": "maxLength",
+    "pattern": "pattern",
+    "langRange": "langRange",
+}
+
+
+def render_literal(literal: Literal) -> str:
+    """Deterministic literal rendering, e.g. '"true"^^boolean', '"x"@en'."""
+    quoted = json.dumps(str(literal), ensure_ascii=False)
+    if literal.language:
+        return f"{quoted}@{literal.language}"
+    if literal.datatype and str(literal.datatype) not in (
+        str(XSD.string),
+        str(RDF.langString),
+    ):
+        return f"{quoted}^^{local_name(str(literal.datatype))}"
+    return quoted
+
+
+def rdf_list(graph: Graph, node) -> list | None:
+    """Walk an rdf:first/rdf:rest list; None when malformed or cyclic."""
+    items: list = []
+    seen: set = set()
+    current = node
+    while current != RDF.nil:
+        if current in seen:
+            return None
+        seen.add(current)
+        first = list(graph.objects(current, RDF.first))
+        rest = list(graph.objects(current, RDF.rest))
+        if len(first) != 1 or len(rest) != 1:
+            return None
+        items.append(first[0])
+        current = rest[0]
+    return items
+
+
+def render_class_expression(
+    graph: Graph,
+    node,
+    fillers: set[str] | None = None,
+    depth: int = 0,
+    seen: frozenset = frozenset(),
+) -> str | None:
+    """Render a class expression structurally; never a blank-node id.
+
+    Named classes render as their local name (and are recorded in
+    ``fillers`` as full IRIs when a collector is passed). Anonymous
+    expressions -- restrictions, unionOf / intersectionOf / complementOf /
+    oneOf, datatype restrictions -- render recursively in a
+    Manchester-like syntax, e.g. ``(isPlayedBy some LegalEntity)`` or
+    ``(Lender or Servicer)``. Returns None for a construct this renderer
+    does not understand, so the consistency check fails loudly instead
+    of emitting an opaque id.
     """
-    props = list(graph.objects(restriction, OWL.onProperty))
-    if not props:
+    if isinstance(node, URIRef):
+        if fillers is not None:
+            fillers.add(str(node))
+        return local_name(str(node))
+    if isinstance(node, Literal):
+        return render_literal(node)
+    if not isinstance(node, BNode):
         return None
-    prop = local_name(str(props[0]))
-    for pred, word in (
-        (OWL.someValuesFrom, "some"),
-        (OWL.allValuesFrom, "only"),
-    ):
-        fillers = list(graph.objects(restriction, pred))
-        if fillers:
-            return f"{prop} {word} {local_name(str(fillers[0]))}"
-    on_class = list(graph.objects(restriction, OWL.onClass))
-    target = local_name(str(on_class[0])) if on_class else None
-    for pred, word in (
-        (OWL.qualifiedCardinality, "exactly"),
-        (OWL.minQualifiedCardinality, "min"),
-        (OWL.maxQualifiedCardinality, "max"),
-    ):
-        cards = list(graph.objects(restriction, pred))
-        if cards:
-            noun = f" {target}" if target else ""
-            return f"{prop} {word} {cards[0]}{noun}"
-    data_ranges = list(graph.objects(restriction, OWL.onDataRange))
-    if data_ranges:
-        return f"{prop} some {local_name(str(data_ranges[0]))}"
-    if target:
-        return f"{prop} {target}"
-    return prop
+    if node in seen or depth > MAX_EXPRESSION_DEPTH:
+        return "(...)"
+    seen_before = seen
+    seen = seen | {node}
 
+    for predicate, joiner in (
+        (OWL.unionOf, " or "),
+        (OWL.intersectionOf, " and "),
+    ):
+        lists = list(graph.objects(node, predicate))
+        if lists:
+            rendered: list[str] = []
+            for list_node in lists:
+                members = rdf_list(graph, list_node)
+                if not members:
+                    return None
+                for member in members:
+                    text = render_class_expression(
+                        graph, member, fillers, depth + 1, seen
+                    )
+                    if text is None:
+                        return None
+                    rendered.append(text)
+            return "(" + joiner.join(sorted(set(rendered))) + ")"
+
+    complements = list(graph.objects(node, OWL.complementOf))
+    if complements:
+        rendered = []
+        for target in complements:
+            text = render_class_expression(graph, target, fillers, depth + 1, seen)
+            if text is None:
+                return None
+            rendered.append(f"(not {text})")
+        return " and ".join(sorted(set(rendered)))
+
+    enumerations = list(graph.objects(node, OWL.oneOf))
+    if enumerations:
+        rendered = []
+        for list_node in enumerations:
+            members = rdf_list(graph, list_node)
+            if not members:
+                return None
+            for member in members:
+                text = render_class_expression(
+                    graph, member, fillers, depth + 1, seen
+                )
+                if text is None:
+                    return None
+                rendered.append(text)
+        return "{" + ", ".join(sorted(set(rendered))) + "}"
+
+    datatypes = list(graph.objects(node, OWL.onDatatype))
+    if datatypes:
+        datatype = local_name(str(sorted(datatypes, key=str)[0]))
+        facets: list[str] = []
+        for list_node in graph.objects(node, OWL.withRestrictions):
+            items = rdf_list(graph, list_node)
+            if items is None:
+                return None
+            for item in items:
+                for predicate, value in graph.predicate_objects(item):
+                    symbol = FACET_SYMBOLS.get(local_name(str(predicate)))
+                    if symbol is None:
+                        return None
+                    rendered_value = (
+                        render_literal(value)
+                        if isinstance(value, Literal)
+                        and symbol in ("pattern", "langRange")
+                        else str(value)
+                    )
+                    facets.append(f"{symbol} {rendered_value}")
+        if facets:
+            return f"{datatype}[{', '.join(sorted(set(facets)))}]"
+        return datatype
+
+    if list(graph.objects(node, OWL.onProperty)):
+        # render_restriction adds the node to `seen` itself; pass the
+        # pre-add set so it does not mistake itself for a cycle.
+        return render_restriction(graph, node, fillers, depth, seen_before)
+    return None
+
+
+def render_restriction(
+    graph: Graph,
+    restriction,
+    fillers: set[str] | None = None,
+    depth: int = 0,
+    seen: frozenset = frozenset(),
+) -> str | None:
+    """Render an owl:Restriction structurally, e.g. 'isEmployedIn some Employment'.
+
+    Fillers render recursively via render_class_expression, so a nested
+    blank-node filler becomes ``hasBorrower some (isPlayedBy some
+    LegalEntity)`` rather than an opaque blank-node id. Handles
+    someValuesFrom / allValuesFrom / hasValue / hasSelf, qualified
+    cardinality (onClass / onDataRange) and unqualified cardinality.
+    Named fillers are recorded in ``fillers`` as full IRIs (datatype
+    targets of onDataRange excepted -- they are not concepts). Multiple
+    constructs on one restriction node all render, joined with ``and``,
+    in a fixed order; every multi-valued choice is sorted, so the
+    output is deterministic. Returns None when the node has no
+    owl:onProperty or a filler construct is not understood.
+    """
+    if restriction in seen or depth > MAX_EXPRESSION_DEPTH:
+        return "(...)"
+    seen = seen | {restriction}
+    prop_nodes = list(graph.objects(restriction, OWL.onProperty))
+    if not prop_nodes:
+        return None
+    props: list[str] = []
+    for prop_node in prop_nodes:
+        if isinstance(prop_node, URIRef):
+            props.append(local_name(str(prop_node)))
+        elif isinstance(prop_node, BNode):
+            inverses = [
+                local_name(str(o))
+                for o in graph.objects(prop_node, OWL.inverseOf)
+                if isinstance(o, URIRef)
+            ]
+            if not inverses:
+                return None
+            props.extend(f"inverse({name})" for name in sorted(set(inverses)))
+        else:
+            return None
+
+    def render_fillers(predicate, collect: bool = True) -> list[str] | None:
+        rendered = []
+        for filler in graph.objects(restriction, predicate):
+            text = render_class_expression(
+                graph,
+                filler,
+                fillers if collect else None,
+                depth + 1,
+                seen,
+            )
+            if text is None:
+                return None
+            if isinstance(filler, BNode) and list(
+                graph.objects(filler, OWL.onProperty)
+            ):
+                # A restriction in filler position parenthesises, e.g.
+                # hasBorrower some (isPlayedBy some LegalEntity).
+                text = f"({text})"
+            rendered.append(text)
+        return sorted(set(rendered))
+
+    clauses: list[str] = []
+    for prop in sorted(set(props)):
+        prop_clause_start = len(clauses)
+        for predicate, word in (
+            (OWL.someValuesFrom, "some"),
+            (OWL.allValuesFrom, "only"),
+        ):
+            rendered = render_fillers(predicate)
+            if rendered is None:
+                return None
+            clauses.extend(f"{prop} {word} {text}" for text in rendered)
+
+        values = render_fillers(OWL.hasValue)
+        if values is None:
+            return None
+        clauses.extend(f"{prop} value {text}" for text in values)
+
+        if any(
+            str(value).lower() in ("true", "1")
+            for value in graph.objects(restriction, OWL.hasSelf)
+        ):
+            clauses.append(f"{prop} Self")
+
+        # Qualified cardinality targets: onClass fillers are concepts
+        # (record their IRIs); onDataRange targets are datatypes (do not).
+        targets: list[str] = []
+        for predicate, collect in ((OWL.onClass, True), (OWL.onDataRange, False)):
+            rendered = render_fillers(predicate, collect=collect)
+            if rendered is None:
+                return None
+            targets.extend(rendered)
+        targets = sorted(set(targets))
+
+        cardinality_clauses: list[str] = []
+        for predicate, word in (
+            (OWL.qualifiedCardinality, "exactly"),
+            (OWL.minQualifiedCardinality, "min"),
+            (OWL.maxQualifiedCardinality, "max"),
+        ):
+            for card in sorted({str(c) for c in graph.objects(restriction, predicate)}):
+                if targets:
+                    cardinality_clauses.extend(
+                        f"{prop} {word} {card} {target}" for target in targets
+                    )
+                else:
+                    cardinality_clauses.append(f"{prop} {word} {card}")
+        for predicate, word in (
+            (OWL.cardinality, "exactly"),
+            (OWL.minCardinality, "min"),
+            (OWL.maxCardinality, "max"),
+        ):
+            for card in sorted({str(c) for c in graph.objects(restriction, predicate)}):
+                cardinality_clauses.append(f"{prop} {word} {card}")
+        clauses.extend(sorted(set(cardinality_clauses)))
+
+        if len(clauses) == prop_clause_start:
+            # No recognised construct: fall back to the bare target, then
+            # to the property name alone (previous behaviour).
+            if targets:
+                clauses.extend(f"{prop} {target}" for target in targets)
+            else:
+                clauses.append(prop)
+    return " and ".join(clauses)
 
 def parse_module(module_dir: Path) -> tuple[Graph, list[Path]]:
     """Parse every .rdf file in the module dir into one graph."""
@@ -269,6 +534,8 @@ def render_concept(
     explanatory_note: str | None,
     parents: list[str],
     restrictions: list[str],
+    subclass_expressions: list[str],
+    filler_iris: list[str],
     imports: list[str],
     in_bundle: dict[str, str],
     release: str,
@@ -312,6 +579,14 @@ def render_concept(
     lines.append("x-fibo-mapping-state: exact")
     lines.extend(yaml_key_list("x-fibo-subclass-of", parents))
     lines.extend(yaml_key_list("x-fibo-restrictions", restrictions))
+    # Emitted only when non-empty, to keep files without anonymous
+    # expressions byte-identical to earlier compiler output.
+    if subclass_expressions:
+        lines.extend(
+            yaml_key_list("x-fibo-subclass-expressions", subclass_expressions)
+        )
+    if filler_iris:
+        lines.extend(yaml_key_list("x-fibo-filler-iris", filler_iris))
     lines.extend(yaml_key_list("x-fibo-imports", imports))
     lines.append("---")
     lines.append("")
@@ -341,16 +616,19 @@ def render_concept(
         for restriction in restrictions:
             lines.append(f"- {restriction}")
         lines.append("")
-    # In-bundle classes named as restriction fillers get relative links,
-    # so the bundle graph connects the employment cluster.
+    if subclass_expressions:
+        lines.append("Subclass expressions:")
+        lines.append("")
+        for expression in subclass_expressions:
+            lines.append(f"- {expression}")
+        lines.append("")
+    # In-bundle classes named as expression fillers get relative links,
+    # so the bundle graph connects the employment cluster. Matched by
+    # filler IRI exactly, not by name appearing in the rendered text.
     related = sorted(
         target_iri
-        for target_iri, filename in in_bundle.items()
-        if target_iri != iri
-        and any(
-            re.search(rf"\b{re.escape(local_name(target_iri))}\b", r)
-            for r in restrictions
-        )
+        for target_iri in filler_iris
+        if target_iri != iri and target_iri in in_bundle
     )
     if related:
         lines.append("Related concepts in this bundle:")
@@ -358,10 +636,15 @@ def render_concept(
         for target_iri in related:
             lines.append(f"- [{local_name(target_iri)}]({in_bundle[target_iri]})")
         lines.append("")
+    typed_fields = ["x-fibo-subclass-of", "x-fibo-restrictions"]
+    if subclass_expressions:
+        typed_fields.append("x-fibo-subclass-expressions")
+    if filler_iris:
+        typed_fields.append("x-fibo-filler-iris")
     lines.append(
-        "Typed relations are also carried in the frontmatter "
-        "(`x-fibo-subclass-of`, `x-fibo-restrictions`); the links above "
-        "are the human-readable graph."
+        "Typed relations are also carried in the frontmatter ("
+        + ", ".join(f"`{field}`" for field in typed_fields)
+        + "); the links above are the human-readable graph."
     )
     lines.append("")
     return "\n".join(lines)
@@ -411,9 +694,16 @@ def main(argv: list[str] | None = None) -> int:
 
     # --- OWL consistency check (what `verified: process:owl-consistency-check` covers) ---
     # No OWL reasoner is run. The check is: RDF/XML parses; every emitted
-    # class has a label and a definition; every restriction has onProperty;
-    # every subclass IRI is absolute.
-    all_classes = sorted({str(s) for s in graph.subjects(RDF.type, OWL.Class)})
+    # class has a label and a definition; every restriction and anonymous
+    # subclass expression renders structurally; every subclass IRI is absolute.
+    class_subjects = set(graph.subjects(RDF.type, OWL.Class))
+    all_classes = sorted(str(s) for s in class_subjects if isinstance(s, URIRef))
+    # Anonymous owl:Class blocks (unionOf/intersectionOf expressions etc.)
+    # are counted, never named: their blank-node ids are random per parse
+    # and must not leak into emitted files.
+    anonymous_class_blocks = sum(
+        1 for s in class_subjects if isinstance(s, BNode)
+    )
     own_classes = [c for c in all_classes if c.startswith(namespace)]
     external_classes = [c for c in all_classes if not c.startswith(namespace)]
     problems: list[str] = []
@@ -430,17 +720,32 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"{iri}: no skos:definition or rdfs:comment")
         parents: list[str] = []
         restrictions: list[str] = []
+        subclass_expressions: list[str] = []
+        filler_iris: set[str] = set()
         for parent in graph.objects(subject, RDFS.subClassOf):
             if isinstance(parent, URIRef):
                 parents.append(str(parent))
                 if not str(parent).startswith(("http://", "https://")):
                     problems.append(f"{iri}: non-absolute subclass IRI {parent}")
-            else:  # blank node: an owl:Restriction (or other anonymous class)
-                rendered = render_restriction(graph, parent)
+            elif list(graph.objects(parent, OWL.onProperty)):
+                # blank node: an owl:Restriction
+                rendered = render_restriction(graph, parent, filler_iris)
                 if rendered is None:
-                    problems.append(f"{iri}: restriction without owl:onProperty")
+                    problems.append(
+                        f"{iri}: restriction with unsupported filler construct"
+                    )
                 else:
                     restrictions.append(rendered)
+            else:
+                # blank node: an anonymous class expression (unionOf,
+                # intersectionOf, complementOf, oneOf, datatype, ...)
+                rendered = render_class_expression(graph, parent, filler_iris)
+                if rendered is None:
+                    problems.append(
+                        f"{iri}: unsupported anonymous subclass expression"
+                    )
+                else:
+                    subclass_expressions.append(rendered)
         classes[iri] = {
             "label": label or local_name(iri),
             "definition": definition or "",
@@ -448,6 +753,8 @@ def main(argv: list[str] | None = None) -> int:
             "explanatory_note": pick_literal(graph, subject, EXPLANATORY_NOTE),
             "parents": sorted(set(parents)),
             "restrictions": sorted(set(restrictions)),
+            "subclass_expressions": sorted(set(subclass_expressions)),
+            "filler_iris": sorted(filler_iris),
         }
     if problems:
         print("fibo_to_okf.py: OWL consistency check FAILED:", file=sys.stderr)
@@ -470,6 +777,8 @@ def main(argv: list[str] | None = None) -> int:
             explanatory_note=data["explanatory_note"],
             parents=data["parents"],
             restrictions=data["restrictions"],
+            subclass_expressions=data["subclass_expressions"],
+            filler_iris=data["filler_iris"],
             imports=imports,
             in_bundle=in_bundle,
             release=args.release,
@@ -515,6 +824,7 @@ def main(argv: list[str] | None = None) -> int:
             "triples": len(graph),
             "entities_projected": len(own_classes),
             "entities_skipped_external": len(external_classes),
+            "anonymous_class_blocks": anonymous_class_blocks,
         },
         "generated_at": generated_at,
         "stale_after": args.stale_after,
@@ -571,7 +881,9 @@ def main(argv: list[str] | None = None) -> int:
         f"({len(external_classes)}: "
         + ", ".join(local_name(c) for c in external_classes)
         + ") are NOT emitted as concepts; they belong to OMG Commons, not "
-        "to this module.",
+        "to this module. Anonymous class expressions "
+        f"({anonymous_class_blocks} blocks) render structurally inside "
+        "the concepts that use them.",
         "- `owl:imports` are recorded in each concept as `x-fibo-imports` "
         "and are not resolved — the compiler does not walk the whole FIBO "
         "tree.",
@@ -605,12 +917,14 @@ def main(argv: list[str] | None = None) -> int:
         f"({', '.join(in_bundle[iri] for iri in own_classes)}).",
         f"- owl:Class blocks not emitted (defined outside this module, "
         f"restriction-only here): {len(external_classes)} "
-        f"({', '.join(external_classes)}).",
+        f"({', '.join(external_classes)}); anonymous class-expression "
+        f"blocks rendered structurally in place: {anonymous_class_blocks}.",
         f"- owl:imports recorded, not resolved: {len(imports)}.",
         "- OWL consistency check passed: RDF/XML parsed; every emitted "
-        "class has a label and a definition; every restriction has "
-        "owl:onProperty; every subclass IRI is absolute. No OWL reasoner "
-        "was run and no SHACL validation was run.",
+        "class has a label and a definition; every restriction and "
+        "anonymous subclass expression rendered structurally (no "
+        "blank-node ids); every subclass IRI is absolute. No OWL "
+        "reasoner was run and no SHACL validation was run.",
         "- No human verification recorded: no ontology steward confirmed "
         "this output.",
         "- Provenance manifest: provenance.json (source repo + revision, "

@@ -15,6 +15,15 @@
   `fibo_release` is flagged by the upstream validator, I203).
 - `owl:imports` are recorded as `x-fibo-imports`, not resolved; the compiler
   never walks the whole FIBO tree.
+- Restrictions and anonymous subclass expressions render structurally and
+  recursively (`hasBorrower some (isPlayedBy some LegalEntity)`,
+  `(comprises some Guaranty or comprises some SecurityAgreement)`):
+  nested fillers, `owl:unionOf`/`intersectionOf`/`complementOf`/`oneOf`,
+  `owl:hasValue`, qualified and unqualified cardinality, datatype facets.
+  No blank-node ids are emitted, so rebuilds are byte-identical. Named
+  fillers are recorded as full IRIs in `x-fibo-filler-iris`; anonymous
+  non-restriction subclass expressions in `x-fibo-subclass-expressions`
+  (both keys only when non-empty).
 - `owl:Class` blocks for classes defined outside the module (restriction-only
   annotations, e.g. OMG Commons classes) are not emitted as concepts; they
   are recorded in the bundle `log.md`.

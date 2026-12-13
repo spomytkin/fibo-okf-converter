@@ -233,5 +233,243 @@ class TestReservedFilenames(unittest.TestCase):
         self.assertIn("[Index](index-concept.md)", ordinary)
 
 
+class TestStructuralRestrictions(unittest.TestCase):
+    """Restrictions render structurally; no blank-node ids in output.
+
+    Regression coverage for opaque nondeterministic fillers such as
+    ``hasBorrower some Nd95b212e...`` and for anonymous subclass
+    expressions (unionOf) failing the consistency check outright.
+    """
+
+    NS = "https://spec.edmcouncil.org/fibo/ontology/FND/Test/TestModule"
+    EXT = "https://spec.edmcouncil.org/fibo/ontology/FND/Test/External"
+    RDF = f"""<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#">
+  <owl:Ontology rdf:about="{NS}"/>
+  <owl:Class rdf:about="{NS}/LoanAccount">
+    <rdfs:label>loan account</rdfs:label>
+    <rdfs:comment>A loan account.</rdfs:comment>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasBorrower"/>
+        <owl:someValuesFrom>
+          <owl:Restriction>
+            <owl:onProperty rdf:resource="{EXT}/isPlayedBy"/>
+            <owl:someValuesFrom rdf:resource="{EXT}/LegalEntity"/>
+          </owl:Restriction>
+        </owl:someValuesFrom>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/isProvidedBy"/>
+        <owl:someValuesFrom>
+          <owl:Class>
+            <owl:unionOf rdf:parseType="Collection">
+              <rdf:Description rdf:about="{EXT}/Lender"/>
+              <rdf:Description rdf:about="{EXT}/Servicer"/>
+            </owl:unionOf>
+          </owl:Class>
+        </owl:someValuesFrom>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasKind"/>
+        <owl:someValuesFrom>
+          <owl:Class>
+            <owl:oneOf rdf:parseType="Collection">
+              <rdf:Description rdf:about="{EXT}/KindB"/>
+              <rdf:Description rdf:about="{EXT}/KindA"/>
+            </owl:oneOf>
+          </owl:Class>
+        </owl:someValuesFrom>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasStatus"/>
+        <owl:hasValue rdf:resource="{EXT}/ActiveStatus"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasFlag"/>
+        <owl:hasValue rdf:datatype="http://www.w3.org/2001/XMLSchema#boolean">true</owl:hasValue>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasPart"/>
+        <owl:onClass rdf:resource="{EXT}/Wheel"/>
+        <owl:qualifiedCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">2</owl:qualifiedCardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasCode"/>
+        <owl:minCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:minCardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasTag"/>
+        <owl:maxCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">3</owl:maxCardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasId"/>
+        <owl:cardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:cardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="{EXT}/hasAmount"/>
+        <owl:someValuesFrom>
+          <rdfs:Datatype>
+            <owl:onDatatype rdf:resource="http://www.w3.org/2001/XMLSchema#decimal"/>
+            <owl:withRestrictions rdf:parseType="Collection">
+              <rdf:Description>
+                <xsd:minExclusive rdf:datatype="http://www.w3.org/2001/XMLSchema#decimal">1</xsd:minExclusive>
+              </rdf:Description>
+            </owl:withRestrictions>
+          </rdfs:Datatype>
+        </owl:someValuesFrom>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/SecuredThing">
+    <rdfs:label>secured thing</rdfs:label>
+    <rdfs:comment>A secured thing.</rdfs:comment>
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <owl:Restriction>
+            <owl:onProperty rdf:resource="{EXT}/comprises"/>
+            <owl:someValuesFrom rdf:resource="{EXT}/SecurityAgreement"/>
+          </owl:Restriction>
+          <owl:Restriction>
+            <owl:onProperty rdf:resource="{EXT}/comprises"/>
+            <owl:someValuesFrom rdf:resource="{EXT}/Guaranty"/>
+          </owl:Restriction>
+        </owl:unionOf>
+      </owl:Class>
+    </rdfs:subClassOf>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/Combined">
+    <rdfs:label>combined</rdfs:label>
+    <rdfs:comment>A combined thing.</rdfs:comment>
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:intersectionOf rdf:parseType="Collection">
+          <rdf:Description rdf:about="{NS}/LoanAccount"/>
+          <owl:Restriction>
+            <owl:onProperty rdf:resource="{EXT}/hasPart"/>
+            <owl:someValuesFrom rdf:resource="{EXT}/Wheel"/>
+          </owl:Restriction>
+        </owl:intersectionOf>
+      </owl:Class>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:complementOf rdf:resource="{NS}/LoanAccount"/>
+      </owl:Class>
+    </rdfs:subClassOf>
+  </owl:Class>
+</rdf:RDF>
+"""
+
+    def compile_bundle(self, root: Path) -> Path:
+        fibo = root / "fibo"
+        module = fibo / "FND" / "Test"
+        module.mkdir(parents=True)
+        (module / "TestModule.rdf").write_text(self.RDF, encoding="utf-8")
+        out = root / "out"
+        result = subprocess.run(
+            [sys.executable, str(COMPILER),
+             "--fibo-dir", str(fibo), "--domain", "FND",
+             "--module", "Test", "--out", str(out),
+             "--release", "2026Q3", "--stale-after", "2026-12-31",
+             "--generated-at", GENERATED_AT],
+            capture_output=True, text=True,
+        )
+        assert result.returncode == 0, (
+            f"compiler failed: {result.stdout}\n{result.stderr}")
+        return out
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.out = cls().compile_bundle(Path(cls.tmp.name))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    def test_nested_and_union_fillers_render_structurally(self) -> None:
+        meta = frontmatter(self.out / "loan-account.md")
+        restrictions = meta["x-fibo-restrictions"]
+        self.assertIn("hasBorrower some (isPlayedBy some LegalEntity)",
+                      restrictions)
+        self.assertIn("isProvidedBy some (Lender or Servicer)", restrictions)
+        self.assertIn("hasKind some {KindA, KindB}", restrictions)
+
+    def test_has_value_and_cardinality(self) -> None:
+        meta = frontmatter(self.out / "loan-account.md")
+        restrictions = meta["x-fibo-restrictions"]
+        self.assertIn("hasStatus value ActiveStatus", restrictions)
+        self.assertIn('hasFlag value "true"^^boolean', restrictions)
+        self.assertIn("hasPart exactly 2 Wheel", restrictions)
+        self.assertIn("hasCode min 1", restrictions)
+        self.assertIn("hasTag max 3", restrictions)
+        self.assertIn("hasId exactly 1", restrictions)
+        self.assertIn("hasAmount some decimal[> 1]", restrictions)
+
+    def test_filler_iris_recorded(self) -> None:
+        meta = frontmatter(self.out / "loan-account.md")
+        fillers = meta["x-fibo-filler-iris"]
+        for name in ("LegalEntity", "Lender", "Servicer", "Wheel",
+                     "ActiveStatus", "KindA", "KindB"):
+            self.assertIn(f"{self.EXT}/{name}", fillers)
+        # Datatype targets are not concepts and stay out of the field.
+        self.assertNotIn("http://www.w3.org/2001/XMLSchema#decimal", fillers)
+
+    def test_anonymous_subclass_expressions(self) -> None:
+        meta = frontmatter(self.out / "secured-thing.md")
+        self.assertEqual(
+            meta["x-fibo-subclass-expressions"],
+            ["(comprises some Guaranty or comprises some SecurityAgreement)"],
+        )
+        self.assertIn(f"{self.EXT}/Guaranty", meta["x-fibo-filler-iris"])
+        combined = frontmatter(self.out / "combined.md")
+        self.assertIn("(LoanAccount and hasPart some Wheel)",
+                      combined["x-fibo-subclass-expressions"])
+        self.assertIn("(not LoanAccount)",
+                      combined["x-fibo-subclass-expressions"])
+
+    def test_no_blank_node_ids_anywhere(self) -> None:
+        import re
+        pattern = re.compile(r"\bN[0-9a-f]{32}\b")
+        for path in sorted(self.out.iterdir()):
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(pattern.search(text),
+                              f"{path.name} leaks a blank-node id")
+
+    def test_deterministic_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out2 = self.compile_bundle(Path(tmp))
+            names1 = sorted(p.name for p in self.out.iterdir())
+            names2 = sorted(p.name for p in out2.iterdir())
+            self.assertEqual(names1, names2)
+            for name in names1:
+                self.assertEqual((self.out / name).read_bytes(),
+                                 (out2 / name).read_bytes(),
+                                 f"{name} differs between builds")
+
+
 if __name__ == "__main__":
     unittest.main()
