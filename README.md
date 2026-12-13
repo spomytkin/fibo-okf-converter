@@ -4,120 +4,142 @@ Convert the Financial Industry Business Ontology (FIBO) into Open Knowledge
 Format (OKF) v0.3 bundles that agents can read, so the financial industry's
 shared formal model becomes agent-readable knowledge.
 
-**Status: converter built (2026-11-28), OKF 0.3 + provenance (2026-11-29).**
+**Status: full-FIBO conversion working (2026-12).**
 `converter/fibo_to_okf.py` (`fibo-okf-compiler/0.2.0`, stdlib + rdflib)
-compiles one FIBO module to an OKF 0.3 bundle with a machine-readable
-`provenance.json` manifest; `scripts/build_bundle.py` runs the compiler
-and all validations repeatably (`tests/` covers the 0.3 emission). The
-first converted bundle lives in the bundle repo
-([spomytkin/fibo-okf-bundle](https://github.com/spomytkin/fibo-okf-bundle),
-`bundles/fibo-fnd-organizations/`, FND Organizations,
-4 concepts, FIBO 2026Q3). This repo still holds the upstream OKF skills,
-the conversion design, and the verification that the skills work.
+compiles one FIBO module at a time to an OKF 0.3 bundle with a
+machine-readable `provenance.json` manifest; `scripts/build_bundle.py`
+runs the compiler and all validations repeatably (`tests/` covers the
+0.3 emission, tiered emission, and property concepts — 26 tests).
+Published bundles live in the bundle repo
+([spomytkin/fibo-okf-bundle](https://github.com/spomytkin/fibo-okf-bundle)):
+the FND Organizations bundle (`bundles/fibo-fnd-organizations/`, 4
+concepts, FIBO 2026Q3) and the full-FIBO bundle (`bundles/fibo-all/`,
+1,370 classes).
+
+New here? Start with the [user guide](docs/USAGE.md) — every option,
+worked examples, and how to hand the converter to an agent. Agents
+should read [SKILL.md](SKILL.md), the context document for running
+conversions.
+
+## Quickstart
+
+Prerequisites: Python 3.10+ (verified with 3.12), `rdflib` for the
+compiler (`pip install rdflib`), `PyYAML` for the upstream validator
+script (`pip install pyyaml`), and a FIBO checkout at a pinned release
+(https://github.com/edmcouncil/fibo).
+
+Build and validate one module:
+
+```bash
+python3 scripts/build_bundle.py --fibo-dir <fibo-at-pinned-release> \
+  --domain FND --module Organizations --release 2026Q3 \
+  --out bundles/fibo-fnd-organizations \
+  --runtime <okf-runtime-checkout>   # optional but recommended
+```
+
+This compiles the module, validates it with the upstream OKF validator
+(and OKF Runtime, when `--runtime` is given), and writes
+`provenance.json` + `validation.json` into the bundle. Exit status is 0
+only when the build and every enabled check pass; skipped checks are
+recorded as skipped, never as passes.
+
+Two opt-in flags widen coverage (both default **off**; flag-off output
+is unchanged):
+
+- `--include-ungated` — per-class tiered emission. By default one
+  class failing the consistency check (missing label/definition,
+  unrenderable restriction, non-absolute subclass IRI) fails the whole
+  module. With the flag, passing classes stay machine-confirmed and
+  failing classes are emitted **unverified**, with the reasons recorded
+  in `x-fibo-gate` frontmatter. `--ungated-mode collateral` emits only
+  the well-annotated classes of a failing module and still excludes the
+  failing ones.
+- `--include-properties` — also emit each object/datatype property
+  defined in the module as an `Ontology Property` concept under
+  `properties/`, with typed domain/range/subproperty/inverse fields.
+
+Whether `--include-ungated` becomes the default in a future release is
+still an open maintainer decision; today you opt in explicitly. See
+[docs/USAGE.md](docs/USAGE.md) for all options and the full-FIBO
+staged build.
 
 ## What this repo is for
 
-FIBO is the source of truth for meaning (OWL 2, published quarterly by the
-EDM Council / OMG). OKF is the agent-friendly view compiled from it. This
-repo will host a deterministic compiler that:
+FIBO is the source of truth for meaning (OWL 2, published quarterly by
+the EDM Council / OMG). OKF is the agent-friendly view compiled from it.
+The compiler:
 
-1. Reads a pinned FIBO release (OWL).
-2. Emits one OKF concept file per FIBO class, with the class definition as
-   body prose and typed relations in extension frontmatter keys.
-3. Validates the output with the official OKF validator and with OKF Runtime
-   (`trust`, `lint-links`, `graph`).
+1. Reads a pinned FIBO release (OWL), one module directory per run.
+2. Emits one OKF concept file per FIBO class defined in the module,
+   with the class definition as body prose and typed relations in
+   `x-fibo-*` extension frontmatter keys. Restrictions and anonymous
+   subclass expressions render structurally
+   (`hasBorrower some (isPlayedBy some LegalEntity)`) — no blank-node
+   ids are emitted, so rebuilds are byte-identical.
+3. Validates the output with the official OKF validator and with
+   [OKF Runtime](https://github.com/spomytkin/OKF-Runtime)
+   (`conformance`, `trust`, `lint-links`, `bundle-info`).
 
 See [docs/CONVERSION-DESIGN.md](docs/CONVERSION-DESIGN.md) for the full
 design. Note on prior art: an earlier FIBO→OKF converter, `owl2okf`,
 exists in the [spomytkin/fibo-okf](https://github.com/spomytkin/fibo-okf)
 fork (a packaged CLI that produced a full 2026-07-01 all-FIBO bundle in
-OKF 0.2). This repo is the newer, Organizations-focused implementation
-that emits OKF 0.3; its provenance recording (source hashes, git revision,
-dependency versions) follows the `owl2okf` pattern. The suggested
-first slice is one FIBO domain (FND Foundations is the smallest
-dependency root; LOAN or SEC are the most demoable), proposed afterwards
-as the first `usecases/fibo/` contribution to the upstream OKF repo.
+OKF 0.2). This repo is the newer implementation that emits OKF 0.3
+with provenance, trust tiers, and validation; its provenance recording
+(source hashes, git revision, dependency versions) follows the
+`owl2okf` pattern.
 
-## Upstream skills in use
+## Coverage, honestly
 
-| Item | Version / commit |
+The consistency gate is the coverage limit. It checks parse, label,
+definition, restriction rendering, and IRI absoluteness — no OWL
+reasoner, no SHACL, and no human verification is recorded; passing
+classes are machine-confirmed, not steward-reviewed. Full-FIBO numbers
+(FIBO master, December 2026; 296 ontologies, 3,038 classes):
+
+| Build | Result |
 |---|---|
-| OKF spec | v0.3 (`SPEC.md` in the upstream repo) |
-| `okf-generate` skill | **0.1.0**, publisher `google`, license Apache-2.0 |
-| `okf-consume` skill | **0.1.0**, publisher `google`, license Apache-2.0 |
-| Upstream repo | `open-knowledge-format/open-knowledge-format` |
-| Upstream commit | `527e81aff55992be21507e97004286789126f88c` ("Update SPEC.md", 2026-11-18) |
+| Default (gate, flags off) | 256 of 296 ontologies pass whole; 2,098 classes, all machine-confirmed |
+| `--include-ungated` | 3,037 classes: 2,711 machine-confirmed, 326 unverified (gate reasons in `x-fibo-gate`), 40 deprecated |
+| `+ --include-properties` | 4,245 concepts (adds 1,208 property concepts) |
 
-Upstream source (read-only input, not modified):
-https://github.com/open-knowledge-format/open-knowledge-format
+In an internal agent evaluation (December 2026), the tiered bundle
+converted 7 of 7 previously-unanswerable cross-domain boundary
+questions to full correct answers, with agents citing the unverified
+tier unprompted on 4 of 4 trust probes and zero hallucinations. The
+trade-off to know: unverified concepts are present but visibly marked —
+consumers must cite the tier, not present them as confirmed.
 
-## How the skills are installed / configured
+## Upstream skills (vendored reference)
 
-The upstream README
-([Agent skills](https://github.com/open-knowledge-format/open-knowledge-format#agent-skills))
-offers two routes:
-
-1. **Plugin install** (Claude Code, Codex, Antigravity) — e.g. Claude Code:
-   `/plugin marketplace add open-knowledge-format/open-knowledge-format`,
-   then `/plugin install okf@open-knowledge-format`.
-2. **Copy the skill folder** — for a tool without plugin support: "Copy a
-   folder from `skills/` to `~/.agents/skills/` for the Codex IDE extension,
-   or to `~/.gemini/config/skills/` for the Antigravity app and IDE."
-
-This repo uses route 2, the documented copy fallback for tools without
-plugin support. The two skill folders were copied verbatim from upstream
-at the commit above into this repo:
-
-```
-skills/okf-generate/   # SKILL.md + references/ + scripts/validate.py
-skills/okf-consume/    # SKILL.md + references/ + scripts/scan.py
-skills/.claude-plugin/plugin.json   # plugin manifest ("okf", 0.1.0)
-skills/.codex-plugin/plugin.json    # plugin manifest ("okf", 0.1.0)
-```
-
-The two `plugin.json` manifests were copied as well, so this repo's
-`skills/` directory preserves the plugin-install route too. Verified
-identical to upstream with `diff -r` (see
-[VERIFICATION.md](VERIFICATION.md)). To update them: re-copy from a newer
-upstream commit, update the commit/version table above, and re-run the
-verification steps. Do not edit the copied files in place — upstream
-changes go through re-copy, and FIBO-specific guidance lives in
-`docs/CONVERSION-DESIGN.md`, not in the skill files.
-
-Requirements for the skill scripts: Python 3.9 or later and PyYAML
-(`pip install pyyaml`). Verified here with Python 3.12.3 and PyYAML 6.0.1.
-
-## How to run validate.py against a bundle
-
-From this repo root:
+`skills/okf-generate/` and `skills/okf-consume/` are Google's upstream
+OKF skills (v0.1.0, Apache-2.0), copied verbatim from
+[open-knowledge-format/open-knowledge-format](https://github.com/open-knowledge-format/open-knowledge-format)
+at commit `527e81aff55992be21507e97004286789126f88c` ("Update SPEC.md",
+2026-11-18), together with their plugin manifests. They are reference
+copies, not this repo's own skill — that is [SKILL.md](SKILL.md) at the
+repo root. The load-bearing piece is
+`skills/okf-generate/scripts/validate.py`, the independent upstream
+validator every build runs; `skills/okf-consume/scripts/scan.py` lists a
+bundle's concepts with trust/freshness. Do not edit the copied files in
+place — to update, re-copy from a newer upstream commit and re-run the
+verification in [VERIFICATION.md](VERIFICATION.md).
 
 ```bash
-python3 skills/okf-generate/scripts/validate.py <bundle-root>
-python3 skills/okf-generate/scripts/validate.py <bundle-root> --strict   # also fail on warnings
-python3 skills/okf-generate/scripts/validate.py <bundle-root> --json     # structured output
+python3 skills/okf-generate/scripts/validate.py <bundle-root> [--strict] [--json]
+python3 skills/okf-consume/scripts/scan.py <bundle-root> [--stale] [--unverified]
 ```
 
-Exit status: `0` = no errors (and no warnings with `--strict`); `1` =
-errors (or warnings with `--strict`); `2` = usage or setup problem (e.g.
-PyYAML missing).
-
-To list a bundle's concepts with trust/freshness (the `okf-consume` side):
-
-```bash
-python3 skills/okf-consume/scripts/scan.py <bundle-root>
-python3 skills/okf-consume/scripts/scan.py <bundle-root> --stale --unverified
-```
-
-Verified 2026-11-28: all four upstream sample bundles pass validation with
-0 errors / 0 warnings — `ga4` (14 files), `acme_retail` (17 files),
-`stackoverflow` (32 files), `crypto_bitcoin` (15 files). Full commands and
-output: [VERIFICATION.md](VERIFICATION.md).
+`validate.py` exit status: `0` = no errors (and no warnings with
+`--strict`); `1` = errors (or warnings with `--strict`); `2` = usage or
+setup problem (e.g. PyYAML missing).
 
 ## Converter layout
 
 ```
 fibo-okf-converter/
 ├── README.md                    # this file
+├── SKILL.md                     # agent context document (this repo's skill)
 ├── LICENSE                      # MIT License for original work
 ├── LICENSE-APACHE               # Apache-2.0 text for vendored upstream skills
 ├── NOTICE                       # attribution for vendored upstream skills
@@ -132,10 +154,11 @@ fibo-okf-converter/
 │   └── build_bundle.py          # repeatable producer build: compile +
 │                                #   validate + provenance + validation.json
 ├── tests/
-│   └── test_fibo_to_okf.py      # 0.3 emission + provenance (unittest)
+│   └── test_fibo_to_okf.py      # 0.3 emission, tiers, properties (unittest)
 ├── bundles/                     # generated OKF bundles (build staging —
 │   └── <bundle>/                #   published output lives in the bundle repo)
 └── docs/
+    ├── USAGE.md                 # user guide: all options + agent use
     └── CONVERSION-DESIGN.md     # mapping design
 ```
 
@@ -144,19 +167,22 @@ Rules:
 - `converter/` holds the compiler only; generated output goes in
   `bundles/` or the bundle repo, never mixed into the script directory.
 - Every generated bundle gets a root `index.md` with `okf_version: "0.3"`,
-  a one-sentence `description`, and a `license`, per the `okf-generate`
-  skill, and a `log.md` entry per run — plus `provenance.json` (source
-  repo + revision, source file hashes, compiler version + script digest,
-  dependency versions) and `validation.json` (validator + runtime +
-  okf-schema results), both written by `scripts/build_bundle.py`.
+  a one-sentence `description`, and a `license`, plus a `log.md` entry
+  per run — and `provenance.json` (source repo + revision, source file
+  hashes, compiler version + script digest, dependency versions) and
+  `validation.json` (validator + runtime + okf-schema results), both
+  written by `scripts/build_bundle.py`.
 - Acceptance checks for converter output: `validate.py` (0 errors) plus
-  OKF Runtime `trust`, `lint-links`, and `graph` on the produced bundle.
+  OKF Runtime `conformance`, `trust`, and `lint-links` on the produced
+  bundle.
 
 ## Sources
 
 - OKF spec v0.3 and official skills:
   https://github.com/open-knowledge-format/open-knowledge-format
 - FIBO repo: https://github.com/edmcouncil/fibo
+- OKF Runtime (consumer side): https://github.com/spomytkin/OKF-Runtime
+- Published bundles: https://github.com/spomytkin/fibo-okf-bundle
 - FIBO→OKF reference architecture (DataOpsLabs, ~15 Nov 2026):
   https://blog.dataopslabs.com/self-evolving-financial-ontologies-how-multi-agent-ai-learns-to-discover-enterprise-schemas-from-financial-documents
 

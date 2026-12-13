@@ -1,10 +1,13 @@
-# converter/ — the FIBO → OKF compiler (built in part 3, 2026-11-28; 0.3 + provenance 2026-11-29)
+# converter/ — the FIBO → OKF compiler
 
-- `fibo_to_okf.py` — `fibo-okf-compiler/0.2.0`. Python 3, stdlib + `rdflib`
-  (`pip install rdflib`). No hard-coded user/repo paths: CLI flags
-  `--fibo-dir`, `--domain`, `--module`, `--out`, `--release`,
+- `fibo_to_okf.py` — `fibo-okf-compiler/0.2.0`. Python 3.10+, stdlib +
+  `rdflib` (`pip install rdflib`). No hard-coded user/repo paths: CLI
+  flags `--fibo-dir`, `--domain`, `--module`, `--out`, `--release`,
   `--release-commit` (default: actual git HEAD of `--fibo-dir`),
-  `--stale-after`, `--compiler-version`, `--generated-at`.
+  `--stale-after`, `--compiler-version`, `--generated-at`,
+  `--include-ungated`, `--ungated-mode`, `--include-properties`.
+  User-facing documentation: [../docs/USAGE.md](../docs/USAGE.md);
+  agent context: [../SKILL.md](../SKILL.md).
 - Reads one module (`<fibo-dir>/<DOMAIN>/<Module>/*.rdf`) from a pinned FIBO
   release and emits one OKF 0.3 concept file per class defined in the
   module's own namespace, plus root `index.md`, `log.md`, and
