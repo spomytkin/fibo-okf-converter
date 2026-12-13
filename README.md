@@ -118,6 +118,9 @@ output: [VERIFICATION.md](VERIFICATION.md).
 ```
 fibo-okf-converter/
 ├── README.md                    # this file
+├── LICENSE                      # MIT License for original work
+├── LICENSE-APACHE               # Apache-2.0 text for vendored upstream skills
+├── NOTICE                       # attribution for vendored upstream skills
 ├── VERIFICATION.md              # verification log (commands + output)
 ├── skills/
 │   ├── okf-generate/            # upstream skill, copied verbatim (see above)
@@ -156,3 +159,16 @@ Rules:
 - FIBO repo: https://github.com/edmcouncil/fibo
 - FIBO→OKF reference architecture (DataOpsLabs, ~15 Nov 2026):
   https://blog.dataopslabs.com/self-evolving-financial-ontologies-how-multi-agent-ai-learns-to-discover-enterprise-schemas-from-financial-documents
+
+## License
+
+The original work in this repository — including the compiler code, build
+scripts, tests, and documentation — is licensed under the MIT License; see
+[LICENSE](LICENSE).
+
+The vendored upstream skills in `skills/okf-generate/` and
+`skills/okf-consume/`, together with the copied plugin manifests in
+`skills/.claude-plugin/` and `skills/.codex-plugin/`, are licensed under the
+Apache License, Version 2.0. They were copied verbatim and are unmodified;
+see [NOTICE](NOTICE) for attribution and provenance and
+[LICENSE-APACHE](LICENSE-APACHE) for the full license text.

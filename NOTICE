@@ -1,0 +1,22 @@
+FIBO to OKF Converter
+Copyright (c) 2026 Sergey Pomytkin
+
+The original work in this repository, including the compiler code, build scripts, tests, and documentation, is licensed under the MIT License. See LICENSE.
+
+Third-party components
+----------------------
+
+This repository includes the okf-generate 0.1.0 and okf-consume 0.1.0 agent
+skills, developed and published by Google. They are located at
+skills/okf-generate/ and skills/okf-consume/ and were copied verbatim,
+without modification, from:
+
+  https://github.com/open-knowledge-format/open-knowledge-format
+  commit 527e81aff55992be21507e97004286789126f88c
+
+The accompanying plugin manifests at skills/.claude-plugin/plugin.json and
+skills/.codex-plugin/plugin.json were also copied verbatim from the same
+upstream commit and are licensed under the Apache License, Version 2.0.
+
+The vendored upstream skills are licensed under the Apache License,
+Version 2.0. A full copy of that license is provided in LICENSE-APACHE.
