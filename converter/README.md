@@ -31,6 +31,19 @@
   checks; no OWL reasoner, no SHACL) and records it as
   `verified: process:owl-consistency-check`. No human verification is
   recorded — no steward has confirmed the output.
+- Tiered emission (opt-in): by default one gate-failing class fails the
+  whole module. `--include-ungated` makes the check per-class —
+  passing classes stay machine-confirmed, failing classes are emitted
+  unverified (no `verified` entry, reasons in `x-fibo-gate`:
+  `missing-label`, `missing-definition`, `restriction-unrenderable`,
+  `non-absolute-subclass-iri`; synthesized description marked as such;
+  `status: stable` kept, except `owl:deprecated` classes get
+  `status: deprecated`). `--ungated-mode collateral` emits only the
+  well-annotated classes of a failing module. Tier counts appear in
+  `index.md`/`log.md`/`provenance.json` only with the flag on; flag-off
+  output is unchanged. Slug collisions within an invocation are
+  disambiguated with a `<domain>-<module>-` prefix instead of
+  overwriting.
 
 Rules:
 

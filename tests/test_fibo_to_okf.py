@@ -471,5 +471,236 @@ class TestStructuralRestrictions(unittest.TestCase):
                                  f"{name} differs between builds")
 
 
+class TestTieredEmission(unittest.TestCase):
+    """--include-ungated: per-class tiers instead of all-or-nothing gate.
+
+    Gate-failing classes are emitted unverified (no ``verified`` entry,
+    reasons in ``x-fibo-gate``); ``--ungated-mode collateral`` emits
+    only the well-annotated classes. Flag off keeps the old behaviour:
+    the whole module fails.
+    """
+
+    NS = "https://spec.edmcouncil.org/fibo/ontology/FND/Test/TestModule"
+    RDF = f"""<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#">
+  <owl:Ontology rdf:about="{NS}"/>
+  <owl:Class rdf:about="{NS}/GoodClass">
+    <rdfs:label>good class</rdfs:label>
+    <rdfs:comment>A good class.</rdfs:comment>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/NoDef">
+    <rdfs:label>no def</rdfs:label>
+    <rdfs:subClassOf rdf:resource="{NS}/GoodClass"/>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/OldThing">
+    <owl:deprecated rdf:datatype="http://www.w3.org/2001/XMLSchema#boolean">true</owl:deprecated>
+    <rdfs:subClassOf rdf:resource="{NS}/GoodClass"/>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/BadExpr">
+    <rdfs:label>bad expr</rdfs:label>
+    <rdfs:comment>A class with an unrenderable expression.</rdfs:comment>
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:disjointUnionOf rdf:parseType="Collection">
+          <rdf:Description rdf:about="{NS}/GoodClass"/>
+        </owl:disjointUnionOf>
+      </owl:Class>
+    </rdfs:subClassOf>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/UrnChild">
+    <rdfs:label>urn child</rdfs:label>
+    <rdfs:comment>A class with a non-http subclass IRI.</rdfs:comment>
+    <rdfs:subClassOf rdf:resource="urn:example:Thing"/>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/Collide">
+    <rdfs:label>collide upper</rdfs:label>
+    <rdfs:comment>First of a slug-colliding pair.</rdfs:comment>
+  </owl:Class>
+  <owl:Class rdf:about="{NS}/collide">
+    <rdfs:label>collide lower</rdfs:label>
+    <rdfs:comment>Second of a slug-colliding pair.</rdfs:comment>
+  </owl:Class>
+</rdf:RDF>
+"""
+    CLEAN_RDF = f"""<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+  <owl:Ontology rdf:about="{NS}"/>
+  <owl:Class rdf:about="{NS}/GoodClass">
+    <rdfs:label>good class</rdfs:label>
+    <rdfs:comment>A good class.</rdfs:comment>
+  </owl:Class>
+</rdf:RDF>
+"""
+
+    def compile(self, root: Path, rdf: str, *extra: str):
+        fibo = root / "fibo"
+        module = fibo / "FND" / "Test"
+        module.mkdir(parents=True)
+        (module / "TestModule.rdf").write_text(rdf, encoding="utf-8")
+        out = root / "out"
+        result = subprocess.run(
+            [sys.executable, str(COMPILER),
+             "--fibo-dir", str(fibo), "--domain", "FND",
+             "--module", "Test", "--out", str(out),
+             "--release", "2026Q3", "--stale-after", "2026-12-31",
+             "--generated-at", GENERATED_AT, *extra],
+            capture_output=True, text=True,
+        )
+        return result, out
+
+    def test_flag_off_still_fails_whole_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result, out = self.compile(Path(tmp), self.RDF)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("OWL consistency check FAILED", result.stderr)
+            self.assertFalse(out.exists())
+
+    def test_include_ungated_all(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result, out = self.compile(Path(tmp), self.RDF, "--include-ungated")
+            self.assertEqual(result.returncode, 0,
+                             f"{result.stdout}\n{result.stderr}")
+            concepts = sorted(p.name for p in out.glob("*.md")
+                              if p.name not in ("index.md", "log.md"))
+            self.assertEqual(len(concepts), 7)
+
+            good = frontmatter(out / "good-class.md")
+            self.assertIn("verified", good)
+            self.assertNotIn("x-fibo-gate", good)
+            self.assertEqual(good["status"], "stable")
+
+            nodef = frontmatter(out / "no-def.md")
+            self.assertNotIn("verified", nodef)
+            self.assertEqual(nodef["x-fibo-gate"], ["missing-definition"])
+            self.assertEqual(nodef["status"], "stable")
+            self.assertIn("no definition in the source ontology",
+                          nodef["description"])
+            body = (out / "no-def.md").read_text(encoding="utf-8")
+            self.assertIn("No definition in the source ontology", body)
+            self.assertIn("Unverified:", body)
+            # Superclass chain stays traversable through unverified files.
+            self.assertIn("[GoodClass](good-class.md)", body)
+
+            old = frontmatter(out / "old-thing.md")
+            self.assertNotIn("verified", old)
+            self.assertEqual(old["x-fibo-gate"],
+                             ["missing-definition", "missing-label"])
+            self.assertEqual(old["status"], "deprecated")
+            self.assertEqual(old["title"], "OldThing")
+
+            bad = frontmatter(out / "bad-expr.md")
+            self.assertEqual(bad["x-fibo-gate"], ["restriction-unrenderable"])
+            self.assertNotIn("verified", bad)
+            # A real definition stays the description even when unverified.
+            self.assertEqual(
+                bad["description"],
+                "A class with an unrenderable expression.")
+
+            urn = frontmatter(out / "urn-child.md")
+            self.assertEqual(urn["x-fibo-gate"],
+                             ["non-absolute-subclass-iri"])
+
+            # Slug collision: both classes survive, one prefixed.
+            self.assertIn("collide.md", concepts)
+            self.assertIn("fnd-test-collide.md", concepts)
+            resources = {frontmatter(out / name)["resource"]
+                         for name in ("collide.md", "fnd-test-collide.md")}
+            self.assertEqual(resources,
+                             {f"{self.NS}/Collide", f"{self.NS}/collide"})
+
+            index = (out / "index.md").read_text(encoding="utf-8")
+            self.assertIn(
+                "7 classes defined in the module: 3 machine-confirmed, "
+                "4 unverified; 1 deprecated", index)
+            log = (out / "log.md").read_text(encoding="utf-8")
+            self.assertIn("3 machine-confirmed, 4 unverified, "
+                          "1 deprecated, 0 gate-failing excluded", log)
+            self.assertIn("Slug collisions disambiguated", log)
+
+            manifest = json.loads(
+                (out / "provenance.json").read_text(encoding="utf-8"))
+            stats = manifest["statistics"]
+            self.assertEqual(stats["entities_projected"], 7)
+            self.assertEqual(stats["machine_confirmed"], 3)
+            self.assertEqual(stats["unverified"], 4)
+            self.assertEqual(stats["deprecated"], 1)
+            self.assertEqual(stats["excluded_gate_failing"], 0)
+            self.assertEqual(len(stats["slug_collisions"]), 1)
+
+            result = subprocess.run(
+                [sys.executable, str(VALIDATE_PY), str(out), "--json"],
+                capture_output=True, text=True)
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["errors"], 0, result.stdout)
+
+    def test_include_ungated_collateral(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result, out = self.compile(
+                Path(tmp), self.RDF,
+                "--include-ungated", "--ungated-mode", "collateral")
+            self.assertEqual(result.returncode, 0,
+                             f"{result.stdout}\n{result.stderr}")
+            concepts = sorted(p.name for p in out.glob("*.md")
+                              if p.name not in ("index.md", "log.md"))
+            # Only the well-annotated classes; failing ones excluded.
+            self.assertEqual(
+                concepts,
+                ["collide.md", "fnd-test-collide.md", "good-class.md"])
+            for name in concepts:
+                meta = frontmatter(out / name)
+                self.assertIn("verified", meta)
+                self.assertNotIn("x-fibo-gate", meta)
+            index = (out / "index.md").read_text(encoding="utf-8")
+            self.assertIn(
+                "7 classes defined in the module: 3 machine-confirmed, "
+                "0 unverified, 4 gate-failing excluded; 0 deprecated",
+                index)
+            manifest = json.loads(
+                (out / "provenance.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                manifest["statistics"]["excluded_gate_failing"], 4)
+
+    def test_flag_off_clean_module_unchanged_shape(self) -> None:
+        """Flag-off output carries no tier markers; flag-on concepts match.
+
+        Byte-identity against the pre-flag compiler was hash-verified
+        on a real module during development (only provenance.json's
+        script_sha256 differs, since it hashes the compiler itself);
+        here the clean-module concept files must be identical with the
+        flag on or off, and flag-off index/log/provenance must contain
+        no tier counts.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            result, out_off = self.compile(Path(tmp) / "off", self.CLEAN_RDF)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result, out_on = self.compile(
+                Path(tmp) / "on", self.CLEAN_RDF, "--include-ungated")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                (out_off / "good-class.md").read_bytes(),
+                (out_on / "good-class.md").read_bytes())
+            for name in ("index.md", "log.md", "provenance.json"):
+                text = (out_off / name).read_text(encoding="utf-8")
+                self.assertNotIn("machine-confirmed, ", text, name)
+                self.assertNotIn("unverified", text, name)
+                self.assertNotIn("x-fibo-gate", text, name)
+            # Deterministic: a second flag-off build is byte-identical
+            # (same output dir name, so provenance bundle_name matches).
+            result, out_off2 = self.compile(Path(tmp) / "off2", self.CLEAN_RDF)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for path in sorted(out_off.iterdir()):
+                if path.name == "provenance.json":
+                    continue  # script_sha256 is stable, bundle_name same;
+                    # kept out only to avoid coupling to manifest shape
+                self.assertEqual(path.read_bytes(),
+                                 (out_off2 / path.name).read_bytes(),
+                                 path.name)
+
+
 if __name__ == "__main__":
     unittest.main()

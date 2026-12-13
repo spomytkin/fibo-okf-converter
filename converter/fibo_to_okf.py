@@ -55,6 +55,24 @@ Rules implemented here:
   (no blank-node ids), and every subclass IRI is absolute. No
   ``human:`` verification is recorded -- no steward has confirmed
   this output.
+* Tiered emission (opt-in, ``--include-ungated``): by default the
+  consistency check is all-or-nothing per module -- one failing class
+  fails the whole compile and nothing is emitted. With
+  ``--include-ungated`` the check becomes per-class: classes that pass
+  keep ``verified`` (machine-confirmed, exactly as now); classes that
+  fail are emitted without ``verified`` (unverified tier) with the
+  reasons in ``x-fibo-gate`` (``missing-label``, ``missing-definition``,
+  ``restriction-unrenderable``, ``non-absolute-subclass-iri``), a
+  synthesized description and a body note when the source has no
+  definition, and ``status: stable`` kept (trust tier, not lifecycle,
+  is the quality axis) -- except ``owl:deprecated`` classes, which get
+  ``status: deprecated``. ``--ungated-mode collateral`` emits only the
+  well-annotated classes of a failing module and still excludes the
+  failing classes themselves. Tier counts appear in ``index.md``,
+  ``log.md`` and ``provenance.json`` only when the flag is on; with
+  the flag off, output is unchanged. Slug collisions between distinct
+  classes in one invocation are disambiguated with a domain/module
+  prefix (then a numeric suffix) instead of silently overwriting.
 
 Requires ``rdflib`` (``pip install rdflib``). If rdflib is unavailable the
 script fails with a clear message instead of producing output; a stdlib
@@ -525,6 +543,40 @@ def concept_filename(local: str) -> str:
     return stem + ".md"
 
 
+def assign_filenames(
+    iris: list[str], domain: str, module_name: str
+) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
+    """Map each class IRI to a unique concept filename within one invocation.
+
+    Distinct classes can slug to the same stem (e.g. ``FooBar`` and
+    ``Foo-Bar``); writing both to one file would silently lose a class.
+    The first IRI in sorted order keeps the plain stem; later colliding
+    IRIs get a ``<domain>-<module>-`` prefix, then a numeric suffix if
+    that still collides. Returns ``(in_bundle, collisions)`` where each
+    collision is ``(iri, plain_filename, assigned_filename)``. With no
+    collisions the mapping is exactly ``concept_filename`` per class,
+    so collision-free output is unchanged.
+    """
+    prefix = f"{domain.lower()}-{slug(module_name)}"
+    in_bundle: dict[str, str] = {}
+    collisions: list[tuple[str, str, str]] = []
+    taken: set[str] = set()
+    for iri in sorted(iris):
+        plain = concept_filename(local_name(iri))
+        filename = plain
+        if filename in taken:
+            stem = plain[: -len(".md")]
+            filename = f"{prefix}-{stem}.md"
+            counter = 2
+            while filename in taken:
+                filename = f"{prefix}-{stem}-{counter}.md"
+                counter += 1
+            collisions.append((iri, plain, filename))
+        taken.add(filename)
+        in_bundle[iri] = filename
+    return in_bundle, collisions
+
+
 def render_concept(
     *,
     iri: str,
@@ -547,12 +599,32 @@ def render_concept(
     domain: str,
     module_name: str,
     module_label: str,
+    gate_reasons: list[str] | None = None,
+    deprecated: bool = False,
 ) -> str:
-    """Render one OKF concept file (frontmatter + body)."""
+    """Render one OKF concept file (frontmatter + body).
+
+    ``gate_reasons`` non-empty means the class failed the per-class
+    consistency check under ``--include-ungated``: it is emitted
+    unverified (no ``verified`` entry), with the reasons recorded in
+    ``x-fibo-gate``. Without a source definition the description is
+    synthesized and says so, so it cannot be mistaken for FIBO text.
+    ``deprecated`` (``owl:deprecated`` in the source) maps to
+    ``status: deprecated``; every other class keeps ``status: stable``
+    regardless of tier.
+    """
+    gate_reasons = gate_reasons or []
+    if definition.strip():
+        description = first_sentence(definition)
+    else:
+        description = (
+            f"{label} — FIBO class with no definition in the source "
+            "ontology (unverified; synthesized description)."
+        )
     lines: list[str] = ["---"]
     lines.append('type: "Ontology Class"')
     lines.append(f"title: {yaml_quote(label)}")
-    lines.append(f"description: {yaml_quote(first_sentence(definition))}")
+    lines.append(f"description: {yaml_quote(description)}")
     lines.append(f"resource: {yaml_quote(iri)}")
     lines.append("tags:")
     lines.extend(yaml_str_list(["fibo", domain.lower(), module_name.lower()]))
@@ -565,10 +637,13 @@ def render_concept(
     lines.append(f"generated:")
     lines.append(f"  by: {yaml_quote(f'{COMPILER_NAME}/{compiler_version}')}")
     lines.append(f"  at: {yaml_quote(generated_at)}")
-    lines.append("verified:")
-    lines.append("  - by: process:owl-consistency-check")
-    lines.append(f"    at: {yaml_quote(generated_at)}")
-    lines.append("status: stable")
+    if not gate_reasons:
+        # Machine-confirmed tier. A gate-failing class gets no verified
+        # entry at all, which consumers read as unverified (§5.3).
+        lines.append("verified:")
+        lines.append("  - by: process:owl-consistency-check")
+        lines.append(f"    at: {yaml_quote(generated_at)}")
+    lines.append("status: deprecated" if deprecated else "status: stable")
     lines.append(f"stale_after: {yaml_quote(stale_after)}")
     # OKF 0.3: okf_version belongs only in the bundle-root index (§8.1);
     # per-concept okf_version would be flagged as an unprefixed extension
@@ -577,6 +652,8 @@ def render_concept(
     if release_commit:
         lines.append(f"x-fibo-release-commit: {yaml_quote(release_commit)}")
     lines.append("x-fibo-mapping-state: exact")
+    if gate_reasons:
+        lines.extend(yaml_key_list("x-fibo-gate", gate_reasons))
     lines.extend(yaml_key_list("x-fibo-subclass-of", parents))
     lines.extend(yaml_key_list("x-fibo-restrictions", restrictions))
     # Emitted only when non-empty, to keep files without anonymous
@@ -590,7 +667,29 @@ def render_concept(
     lines.extend(yaml_key_list("x-fibo-imports", imports))
     lines.append("---")
     lines.append("")
-    lines.append(definition.strip())
+    if definition.strip():
+        lines.append(definition.strip())
+    else:
+        lines.append(
+            "No definition in the source ontology; label, superclass "
+            "and restrictions are as declared there. The description "
+            "above is synthesized by the compiler, not FIBO text."
+        )
+    if gate_reasons:
+        lines.append("")
+        lines.append(
+            "Unverified: this class did not pass the compiler's "
+            "consistency check ("
+            + ", ".join(gate_reasons)
+            + "), so it carries no `verified` entry. Treat its "
+            "annotations as unconfirmed."
+        )
+    if deprecated:
+        lines.append("")
+        lines.append(
+            "Deprecated in the source ontology (`owl:deprecated`); "
+            "kept so superclass chains remain traversable."
+        )
     if scope_note:
         lines.append("")
         lines.append(scope_note.strip())
@@ -664,6 +763,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compiler-version", default="0.2.0", help="compiler version")
     parser.add_argument("--generated-at", default=None,
                         help="RFC 3339 timestamp for generated.at/verified[].at (default: now, UTC)")
+    parser.add_argument("--include-ungated", action="store_true",
+                        help="per-class tiered emission: emit classes that fail the "
+                             "consistency check as unverified (x-fibo-gate reasons) "
+                             "instead of failing the whole module (default: off; "
+                             "flag-off output is unchanged)")
+    parser.add_argument("--ungated-mode", choices=("all", "collateral"), default="all",
+                        help="with --include-ungated: 'all' also emits gate-failing "
+                             "classes unverified; 'collateral' emits only the "
+                             "well-annotated classes of a failing module and still "
+                             "excludes the failing classes (default: %(default)s)")
     args = parser.parse_args(argv)
 
     fibo_dir = Path(args.fibo_dir)
@@ -714,10 +823,22 @@ def main(argv: list[str] | None = None) -> int:
         definition = pick_literal(graph, subject, SKOS.definition) or pick_literal(
             graph, subject, RDFS.comment
         )
+        # Per-class gate reasons (tiered emission vocabulary). The
+        # human-readable problems list is unchanged, so flag-off
+        # failure output is identical to before.
+        gate_reasons: list[str] = []
         if not label:
             problems.append(f"{iri}: no rdfs:label")
+            gate_reasons.append("missing-label")
         if not definition:
             problems.append(f"{iri}: no skos:definition or rdfs:comment")
+            gate_reasons.append("missing-definition")
+        deprecated = any(
+            str(value).lower() in ("true", "1")
+            for value in graph.objects(
+                subject, URIRef("http://www.w3.org/2002/07/owl#deprecated")
+            )
+        )
         parents: list[str] = []
         restrictions: list[str] = []
         subclass_expressions: list[str] = []
@@ -727,6 +848,7 @@ def main(argv: list[str] | None = None) -> int:
                 parents.append(str(parent))
                 if not str(parent).startswith(("http://", "https://")):
                     problems.append(f"{iri}: non-absolute subclass IRI {parent}")
+                    gate_reasons.append("non-absolute-subclass-iri")
             elif list(graph.objects(parent, OWL.onProperty)):
                 # blank node: an owl:Restriction
                 rendered = render_restriction(graph, parent, filler_iris)
@@ -734,6 +856,7 @@ def main(argv: list[str] | None = None) -> int:
                     problems.append(
                         f"{iri}: restriction with unsupported filler construct"
                     )
+                    gate_reasons.append("restriction-unrenderable")
                 else:
                     restrictions.append(rendered)
             else:
@@ -744,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
                     problems.append(
                         f"{iri}: unsupported anonymous subclass expression"
                     )
+                    gate_reasons.append("restriction-unrenderable")
                 else:
                     subclass_expressions.append(rendered)
         classes[iri] = {
@@ -755,19 +879,48 @@ def main(argv: list[str] | None = None) -> int:
             "restrictions": sorted(set(restrictions)),
             "subclass_expressions": sorted(set(subclass_expressions)),
             "filler_iris": sorted(filler_iris),
+            "gate_reasons": sorted(set(gate_reasons)),
+            "deprecated": deprecated,
         }
-    if problems:
+    if problems and not args.include_ungated:
         print("fibo_to_okf.py: OWL consistency check FAILED:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         return 1
 
-    in_bundle = {iri: concept_filename(local_name(iri)) for iri in own_classes}
+    # Emission selection. Flag off: every own class (the check above
+    # already passed, so all are machine-confirmed). Flag on, mode
+    # all: every own class, gate-failing ones unverified. Flag on,
+    # mode collateral: only gate-passing classes; failing ones are
+    # excluded and recorded in index/log/provenance.
+    if args.include_ungated and args.ungated_mode == "collateral":
+        emitted_classes = [
+            iri for iri in own_classes if not classes[iri]["gate_reasons"]
+        ]
+        excluded_classes = [
+            iri for iri in own_classes if classes[iri]["gate_reasons"]
+        ]
+    else:
+        emitted_classes = list(own_classes)
+        excluded_classes = []
+    machine_confirmed = [
+        iri for iri in emitted_classes if not classes[iri]["gate_reasons"]
+    ]
+    unverified = [
+        iri for iri in emitted_classes if classes[iri]["gate_reasons"]
+    ]
+    deprecated_emitted = [
+        iri for iri in emitted_classes if classes[iri]["deprecated"]
+    ]
+
+    in_bundle, slug_collisions = assign_filenames(
+        emitted_classes, args.domain, args.module
+    )
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    for iri in own_classes:
+    for iri in emitted_classes:
         data = classes[iri]
         text = render_concept(
             iri=iri,
@@ -790,6 +943,11 @@ def main(argv: list[str] | None = None) -> int:
             domain=args.domain,
             module_name=args.module,
             module_label=module_label,
+            # Tier/deprecated marking is part of tiered emission; with
+            # the flag off every emitted class passed the gate and the
+            # output is byte-identical to before.
+            gate_reasons=data["gate_reasons"] if args.include_ungated else [],
+            deprecated=data["deprecated"] and args.include_ungated,
         )
         (out_dir / in_bundle[iri]).write_text(text, encoding="utf-8")
 
@@ -822,13 +980,29 @@ def main(argv: list[str] | None = None) -> int:
         },
         "statistics": {
             "triples": len(graph),
-            "entities_projected": len(own_classes),
+            "entities_projected": len(emitted_classes),
             "entities_skipped_external": len(external_classes),
             "anonymous_class_blocks": anonymous_class_blocks,
         },
         "generated_at": generated_at,
         "stale_after": args.stale_after,
     }
+    if args.include_ungated:
+        # Tier counts only under tiered emission, so flag-off
+        # provenance is unchanged.
+        manifest["statistics"].update({
+            "include_ungated": True,
+            "ungated_mode": args.ungated_mode,
+            "classes_defined_in_module": len(own_classes),
+            "machine_confirmed": len(machine_confirmed),
+            "unverified": len(unverified),
+            "deprecated": len(deprecated_emitted),
+            "excluded_gate_failing": len(excluded_classes),
+            "slug_collisions": [
+                {"iri": iri, "plain_filename": plain, "filename": assigned}
+                for iri, plain, assigned in slug_collisions
+            ],
+        })
     (out_dir / "provenance.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -876,7 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
         f"{quarter_label(args.stale_after)}. Re-run the compiler "
         "against the new release when it ships.",
         "- One concept file per class defined in the module "
-        f"({len(own_classes)} classes). Classes defined elsewhere that the "
+        f"({len(emitted_classes)} classes). Classes defined elsewhere that the "
         "module files only annotate with restrictions "
         f"({len(external_classes)}: "
         + ", ".join(local_name(c) for c in external_classes)
@@ -887,14 +1061,47 @@ def main(argv: list[str] | None = None) -> int:
         "- `owl:imports` are recorded in each concept as `x-fibo-imports` "
         "and are not resolved — the compiler does not walk the whole FIBO "
         "tree.",
-        "- No human steward has verified this bundle; trust tier is "
-        "machine-confirmed via `process:owl-consistency-check` (parse + "
-        "label/definition/restriction checks, no OWL reasoner run).",
+    ]
+    if args.include_ungated:
+        # Coverage statement: the exact tier split, so a consumer can
+        # tell bundle counts from FIBO counts and machine-confirmed
+        # classes from unverified ones.
+        index_lines.append(
+            "- Coverage (tiered emission, `--include-ungated "
+            f"--ungated-mode {args.ungated_mode}`): "
+            f"{len(own_classes)} classes defined in the module: "
+            f"{len(machine_confirmed)} machine-confirmed, "
+            f"{len(unverified)} unverified"
+            + (
+                f", {len(excluded_classes)} gate-failing excluded"
+                if excluded_classes
+                else ""
+            )
+            + f"; {len(deprecated_emitted)} deprecated "
+            "(`status: deprecated`, counted in the tiers above). "
+            "Unverified concepts carry no `verified` entry and record "
+            "their gate reasons in `x-fibo-gate`; a synthesized "
+            "description is marked as such and is not FIBO text."
+        )
+        index_lines.append(
+            "- No human steward has verified this bundle; "
+            "machine-confirmed concepts are verified via "
+            "`process:owl-consistency-check` (parse + "
+            "label/definition/restriction checks, no OWL reasoner "
+            "run), unverified concepts are not."
+        )
+    else:
+        index_lines.append(
+            "- No human steward has verified this bundle; trust tier is "
+            "machine-confirmed via `process:owl-consistency-check` (parse + "
+            "label/definition/restriction checks, no OWL reasoner run)."
+        )
+    index_lines += [
         "",
         "## Concepts",
         "",
     ]
-    for iri in own_classes:
+    for iri in emitted_classes:
         index_lines.append(f"- [{classes[iri]['label']}]({in_bundle[iri]})")
     index_lines.append("")
     (out_dir / "index.md").write_text("\n".join(index_lines), encoding="utf-8")
@@ -913,18 +1120,72 @@ def main(argv: list[str] | None = None) -> int:
         "- Source SHA-256: "
         + ", ".join(f"{name} {digest[:10]}" for name, digest in sorted(source_hashes.items()))
         + ".",
-        f"- Concepts emitted: {len(own_classes)} "
-        f"({', '.join(in_bundle[iri] for iri in own_classes)}).",
+        f"- Concepts emitted: {len(emitted_classes)} "
+        f"({', '.join(in_bundle[iri] for iri in emitted_classes)}).",
         f"- owl:Class blocks not emitted (defined outside this module, "
         f"restriction-only here): {len(external_classes)} "
         f"({', '.join(external_classes)}); anonymous class-expression "
         f"blocks rendered structurally in place: {anonymous_class_blocks}.",
         f"- owl:imports recorded, not resolved: {len(imports)}.",
-        "- OWL consistency check passed: RDF/XML parsed; every emitted "
-        "class has a label and a definition; every restriction and "
-        "anonymous subclass expression rendered structurally (no "
-        "blank-node ids); every subclass IRI is absolute. No OWL "
-        "reasoner was run and no SHACL validation was run.",
+    ]
+    if args.include_ungated:
+        log_lines += [
+            "- Tiered emission (`--include-ungated "
+            f"--ungated-mode {args.ungated_mode}`): "
+            f"{len(own_classes)} classes defined in the module; "
+            f"{len(machine_confirmed)} machine-confirmed, "
+            f"{len(unverified)} unverified, "
+            f"{len(deprecated_emitted)} deprecated, "
+            f"{len(excluded_classes)} gate-failing excluded.",
+        ]
+        if unverified:
+            log_lines.append(
+                "- Unverified concepts (no `verified` entry; reasons "
+                "in `x-fibo-gate`): "
+                + ", ".join(
+                    f"{in_bundle[iri]} "
+                    f"[{', '.join(classes[iri]['gate_reasons'])}]"
+                    for iri in unverified
+                )
+                + "."
+            )
+        if excluded_classes:
+            log_lines.append(
+                "- Gate-failing classes excluded (collateral mode): "
+                + ", ".join(
+                    f"{iri} [{', '.join(classes[iri]['gate_reasons'])}]"
+                    for iri in excluded_classes
+                )
+                + "."
+            )
+        log_lines.append(
+            "- OWL consistency check applied per class: RDF/XML "
+            "parsed; machine-confirmed classes have a label and a "
+            "definition, every restriction and anonymous subclass "
+            "expression rendered structurally (no blank-node ids), "
+            "and every subclass IRI is absolute; unverified classes "
+            "failed one or more of those checks (see `x-fibo-gate`). "
+            "No OWL reasoner was run and no SHACL validation was run."
+        )
+    else:
+        log_lines.append(
+            "- OWL consistency check passed: RDF/XML parsed; every emitted "
+            "class has a label and a definition; every restriction and "
+            "anonymous subclass expression rendered structurally (no "
+            "blank-node ids); every subclass IRI is absolute. No OWL "
+            "reasoner was run and no SHACL validation was run."
+        )
+    if slug_collisions:
+        log_lines.append(
+            "- Slug collisions disambiguated with a domain/module "
+            "prefix: "
+            + ", ".join(
+                f"{iri} {plain} -> {assigned}"
+                for iri, plain, assigned in slug_collisions
+            )
+            + "."
+        )
+    log_lines += [
         "- No human verification recorded: no ontology steward confirmed "
         "this output.",
         "- Provenance manifest: provenance.json (source repo + revision, "
@@ -935,9 +1196,18 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "log.md").write_text("\n".join(log_lines), encoding="utf-8")
 
     print(f"fibo_to_okf.py: parsed {len(rdf_files)} file(s), {len(graph)} triples")
-    print(f"fibo_to_okf.py: emitted {len(own_classes)} concepts to {out_dir}")
+    print(f"fibo_to_okf.py: emitted {len(emitted_classes)} concepts to {out_dir}")
     print(f"fibo_to_okf.py: skipped {len(external_classes)} external restriction-only class(es)")
-    print(f"fibo_to_okf.py: OWL consistency check passed ({len(own_classes)} classes)")
+    if args.include_ungated:
+        print(
+            "fibo_to_okf.py: tiered emission "
+            f"({args.ungated_mode}): {len(machine_confirmed)} "
+            f"machine-confirmed, {len(unverified)} unverified, "
+            f"{len(deprecated_emitted)} deprecated, "
+            f"{len(excluded_classes)} gate-failing excluded"
+        )
+    else:
+        print(f"fibo_to_okf.py: OWL consistency check passed ({len(emitted_classes)} classes)")
     return 0
 
 
