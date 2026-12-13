@@ -3,6 +3,24 @@ bundles/*
 !bundles/.gitkeep
 # Disposable runtime caches (see scripts/build_bundle.py).
 .okf-cache-*/
-# Python bytecode
+# Python bytecode and tooling caches
 __pycache__/
 *.pyc
+*.pyo
+.ruff_cache/
+# Virtual environments
+.venv/
+venv/
+# Packaging / build artifacts
+dist/
+build/
+*.egg-info/
+# Coverage
+.coverage
+htmlcov/
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
