@@ -18,7 +18,10 @@ Rules implemented here:
 * OWL stays the source of truth; OKF is compiled from it, never hand-edited
   to fix meaning. Re-run per FIBO release.
 * One concept file per FIBO class, ``type: Ontology Class``, ``resource:``
-  the canonical IRI, the class definition as body prose.
+  the canonical IRI, the class definition as body prose. The stems
+  ``index`` and ``log`` are reserved for the bundle manifest/log, so a
+  class slugging to one of them is emitted as ``index-concept.md`` /
+  ``log-concept.md`` instead of being overwritten by the manifest.
 * OKF 0.3 hygiene: ``okf_version`` appears only in the bundle-root
   ``index.md`` (§8.1); the release is recorded as the ``x-fibo-release``
   extension key (a bare ``fibo_release`` would be flagged by the upstream
@@ -242,8 +245,19 @@ def pick_literal(graph: Graph, subject, predicate) -> str | None:
     return str(literals[0])
 
 
+# Bundle-root filenames reserved by the OKF spec: index.md is the bundle
+# manifest (§8) and log.md the bundle log (§9). A class whose slug lands
+# on one of these stems (FND's Index class, a future Log class) would be
+# written first and then silently overwritten by the manifest/log, so
+# such concepts get a "-concept" suffix instead: index-concept.md.
+RESERVED_STEMS = frozenset({"index", "log"})
+
+
 def concept_filename(local: str) -> str:
-    return slug(local) + ".md"
+    stem = slug(local)  # slug() lowercases, so this check is case-insensitive
+    if stem in RESERVED_STEMS:
+        stem += "-concept"
+    return stem + ".md"
 
 
 def render_concept(
