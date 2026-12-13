@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (ruff, critical rules)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install ruff
+        run: pip install ruff==0.17.7
+      # Scoped to syntax errors and undefined names (E9,F63,F7,F82).
+      # Ruff's full default rule set currently flags 27 pre-existing
+      # style items in converter/scripts/tests; widen this selection
+      # deliberately, in its own PR, rather than reformatting here.
+      - name: Ruff check
+        run: ruff check --isolated --select E9,F63,F7,F82 converter scripts tests
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    env:
+      FIBO_DIR: ${{ github.workspace }}/fibo-2026q3
+    steps:
+      - uses: actions/checkout@v4
+      # The TestOrganizationsBundle tests compile real FIBO input and
+      # assert the provenance manifest's source git revision, so CI
+      # checks out FIBO at the pinned 2026Q3 revision the tests expect.
+      # Only FND/Organizations is needed; sparse checkout keeps it small.
+      # Without this, those 6 tests skip and only 20 of 26 run.
+      - name: Check out FIBO at the pinned revision (sparse)
+        uses: actions/checkout@v4
+        with:
+          repository: edmcouncil/fibo
+          ref: 2d73435a4419b66b7c9f44cb9763e35fe8ac7890
+          path: fibo-2026q3
+          sparse-checkout: FND/Organizations
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: pip install rdflib==7.6.0 PyYAML==6.0.4
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
