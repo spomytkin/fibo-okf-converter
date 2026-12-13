@@ -1,5 +1,10 @@
 # FIBO → OKF Converter
 
+[![CI](https://github.com/spomytkin/fibo-okf-converter/actions/workflows/ci.yml/badge.svg)](https://github.com/spomytkin/fibo-okf-converter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](docs/USAGE.md)
+[![OKF v0.3](https://img.shields.io/badge/OKF-v0.3-green.svg)](https://github.com/open-knowledge-format/open-knowledge-format)
+
 Convert the Financial Industry Business Ontology (FIBO) into Open Knowledge
 Format (OKF) v0.3 bundles that agents can read, so the financial industry's
 shared formal model becomes agent-readable knowledge.
@@ -13,8 +18,11 @@ runs the compiler and all validations repeatably (`tests/` covers the
 Published bundles live in the bundle repo
 ([spomytkin/fibo-okf-bundle](https://github.com/spomytkin/fibo-okf-bundle)):
 the FND Organizations bundle (`bundles/fibo-fnd-organizations/`, 4
-concepts, FIBO 2026Q3) and the full-FIBO bundle (`bundles/fibo-all/`,
-1,370 classes).
+concepts, FIBO 2026Q3) and the full-FIBO bundles
+([`bundles/fibo-all/`](https://github.com/spomytkin/fibo-okf-bundle/tree/main/bundles/fibo-all),
+tiered, 3,037 classes; and
+[`bundles/fibo-all-complete/`](https://github.com/spomytkin/fibo-okf-bundle/tree/main/bundles/fibo-all-complete),
+classes + properties, 4,245 concepts).
 
 New here? Start with the [user guide](docs/USAGE.md) — every option,
 worked examples, and how to hand the converter to an agent. Agents
