@@ -1,5 +1,19 @@
 # FIBO → OKF conversion design
 
+> **Status (2026-12-13):** this design is implemented. The compiler
+> (`converter/fibo_to_okf.py`) emits OKF 0.3 with provenance, structural
+> restriction rendering (no blank-node ids), opt-in per-class tiered
+> emission (`--include-ungated`), and opt-in property concepts
+> (`--include-properties`); full-FIBO conversion works as a staged
+> per-module build. Sections 10–11 below are the original November
+> planning notes, kept as history. For current usage see
+> [USAGE.md](USAGE.md); for the agent context document see
+> [../SKILL.md](../SKILL.md).
+>
+> One correction to the text below: this repo is no longer
+> "Organizations-focused" — that was the first slice; the compiler is
+> module-generic and the published bundles include all of FIBO.
+
 Captured from ecosystem research done in November 2026 so the converter
 can be built from this design alone. The design follows the DataOpsLabs
 reference architecture "Self-Evolving Financial Ontologies" (~15 Nov 2026),
