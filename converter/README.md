@@ -15,6 +15,15 @@
   `fibo_release` is flagged by the upstream validator, I203).
 - `owl:imports` are recorded as `x-fibo-imports`, not resolved; the compiler
   never walks the whole FIBO tree.
+- Restrictions and anonymous subclass expressions render structurally and
+  recursively (`hasBorrower some (isPlayedBy some LegalEntity)`,
+  `(comprises some Guaranty or comprises some SecurityAgreement)`):
+  nested fillers, `owl:unionOf`/`intersectionOf`/`complementOf`/`oneOf`,
+  `owl:hasValue`, qualified and unqualified cardinality, datatype facets.
+  No blank-node ids are emitted, so rebuilds are byte-identical. Named
+  fillers are recorded as full IRIs in `x-fibo-filler-iris`; anonymous
+  non-restriction subclass expressions in `x-fibo-subclass-expressions`
+  (both keys only when non-empty).
 - `owl:Class` blocks for classes defined outside the module (restriction-only
   annotations, e.g. OMG Commons classes) are not emitted as concepts; they
   are recorded in the bundle `log.md`.
@@ -22,6 +31,37 @@
   checks; no OWL reasoner, no SHACL) and records it as
   `verified: process:owl-consistency-check`. No human verification is
   recorded — no steward has confirmed the output.
+- Tiered emission (opt-in): by default one gate-failing class fails the
+  whole module. `--include-ungated` makes the check per-class —
+  passing classes stay machine-confirmed, failing classes are emitted
+  unverified (no `verified` entry, reasons in `x-fibo-gate`:
+  `missing-label`, `missing-definition`, `restriction-unrenderable`,
+  `non-absolute-subclass-iri`; synthesized description marked as such;
+  `status: stable` kept, except `owl:deprecated` classes get
+  `status: deprecated`). `--ungated-mode collateral` emits only the
+  well-annotated classes of a failing module. Tier counts appear in
+  `index.md`/`log.md`/`provenance.json` only with the flag on; flag-off
+  output is unchanged. Slug collisions within an invocation are
+  disambiguated with a `<domain>-<module>-` prefix instead of
+  overwriting.
+- Property concepts (opt-in): `--include-properties` emits each
+  object/datatype property defined in the module under `properties/`
+  as `type: Ontology Property`, with typed frontmatter only (no body
+  links): `x-fibo-property-kind`, `x-fibo-domain`, `x-fibo-range`,
+  `x-fibo-subproperty-of`, `x-fibo-inverse-of` (IRI lists; empty =
+  not declared), plus `x-fibo-equivalent-property`,
+  `x-fibo-characteristics` and `x-fibo-property-chains` when
+  declared. Anonymous domain/range expressions render structurally
+  in `x-fibo-domain-expressions` / `x-fibo-range-expressions`, never
+  flattened into the IRI lists. Tiering matches classes (label +
+  definition machine-confirmed, otherwise unverified with
+  `x-fibo-gate`; `owl:deprecated` -> `status: deprecated`) and
+  composes with `--include-ungated`, which still governs classes
+  only. The `properties/` subdirectory keeps property stems from
+  colliding with class stems; property/property collisions get the
+  `<domain>-<module>-` prefix. Counts by type and tier appear in
+  `index.md`/`log.md`/`provenance.json` only with the flag on;
+  flag-off output is unchanged.
 
 Rules:
 

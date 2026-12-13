@@ -89,6 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="rebuild into an existing output directory")
     parser.add_argument("--sync-to", default=None,
                         help="bundle-repo path to copy the built bundle into (bundles/<name>)")
+    parser.add_argument("--include-ungated", action="store_true",
+                        help="tiered emission: pass --include-ungated to the compiler "
+                             "(gate-failing classes emitted unverified)")
+    parser.add_argument("--ungated-mode", choices=("all", "collateral"), default="all",
+                        help="with --include-ungated: 'all' or 'collateral' "
+                             "(default: %(default)s)")
+    parser.add_argument("--include-properties", action="store_true",
+                        help="pass --include-properties to the compiler "
+                             "(property concepts under properties/)")
     args = parser.parse_args(argv)
 
     if not args.fibo_dir:
@@ -116,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
                    "--generated-at", generated_at]
     if args.release_commit:
         compile_cmd += ["--release-commit", args.release_commit]
+    if args.include_ungated:
+        compile_cmd += ["--include-ungated", "--ungated-mode", args.ungated_mode]
+    if args.include_properties:
+        compile_cmd += ["--include-properties"]
     result = run(compile_cmd)
     print(result.stdout, end="")
     if result.returncode != 0:
