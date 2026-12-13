@@ -95,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ungated-mode", choices=("all", "collateral"), default="all",
                         help="with --include-ungated: 'all' or 'collateral' "
                              "(default: %(default)s)")
+    parser.add_argument("--include-properties", action="store_true",
+                        help="pass --include-properties to the compiler "
+                             "(property concepts under properties/)")
     args = parser.parse_args(argv)
 
     if not args.fibo_dir:
@@ -124,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
         compile_cmd += ["--release-commit", args.release_commit]
     if args.include_ungated:
         compile_cmd += ["--include-ungated", "--ungated-mode", args.ungated_mode]
+    if args.include_properties:
+        compile_cmd += ["--include-properties"]
     result = run(compile_cmd)
     print(result.stdout, end="")
     if result.returncode != 0:

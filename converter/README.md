@@ -44,6 +44,24 @@
   output is unchanged. Slug collisions within an invocation are
   disambiguated with a `<domain>-<module>-` prefix instead of
   overwriting.
+- Property concepts (opt-in): `--include-properties` emits each
+  object/datatype property defined in the module under `properties/`
+  as `type: Ontology Property`, with typed frontmatter only (no body
+  links): `x-fibo-property-kind`, `x-fibo-domain`, `x-fibo-range`,
+  `x-fibo-subproperty-of`, `x-fibo-inverse-of` (IRI lists; empty =
+  not declared), plus `x-fibo-equivalent-property`,
+  `x-fibo-characteristics` and `x-fibo-property-chains` when
+  declared. Anonymous domain/range expressions render structurally
+  in `x-fibo-domain-expressions` / `x-fibo-range-expressions`, never
+  flattened into the IRI lists. Tiering matches classes (label +
+  definition machine-confirmed, otherwise unverified with
+  `x-fibo-gate`; `owl:deprecated` -> `status: deprecated`) and
+  composes with `--include-ungated`, which still governs classes
+  only. The `properties/` subdirectory keeps property stems from
+  colliding with class stems; property/property collisions get the
+  `<domain>-<module>-` prefix. Counts by type and tier appear in
+  `index.md`/`log.md`/`provenance.json` only with the flag on;
+  flag-off output is unchanged.
 
 Rules:
 
