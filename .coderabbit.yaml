@@ -1,0 +1,16 @@
+# CodeRabbit pilot config for spomytkin/fibo-okf-converter — advisory only.
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  poem: false
+  disable_cache: true
+  path_filters:
+    - "!**/*.lock"
+    - "!**/dist/**"
+    - "!**/node_modules/**"
+  auto_review:
+    enabled: true
+    drafts: false
+knowledge_base:
+  opt_out: true
